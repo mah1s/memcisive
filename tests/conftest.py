@@ -83,10 +83,10 @@ def bearer(credential: str) -> dict[str, str]:
 
 def get_token(client, api_key: str, scope: str | None = None) -> str:
     body = {"scope": scope} if scope is not None else None
-    r = client.post("/auth/token", headers=bearer(api_key), json=body)
+    r = client.post("/v1/auth/token", headers=bearer(api_key), json=body)
     assert r.status_code == 200, r.text
     return r.json()["access_token"]
 
 
 def add_memory(client, token: str, payload=None):
-    return client.post("/addmemory", json=payload or {}, headers=bearer(token))
+    return client.post("/v1/addmemory", json=payload or {"content": "hello"}, headers=bearer(token))
