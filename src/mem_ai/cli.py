@@ -8,8 +8,12 @@
     memai disable-client ID       reject the client's keys
     memai enable-client ID        accept them again
 
-Clients live in a SQLite database (MEMAI_AUTH_DB, default auth.db). Changes
-take effect on the running server's next request; no restart needed.
+    memai signing-key generate    print a new token-signing private key (PEM)
+    memai signing-key info        show the configured signing keys' ids
+
+Clients live in a SQLite database (MEMAI_AUTH_DB, default auth.db); changes
+apply to new token requests immediately. Already-issued tokens stay valid until
+they expire, unless MEMAI_TOKEN_STRICT is on.
 """
 
 import argparse
@@ -17,6 +21,7 @@ import sqlite3
 import sys
 
 from mem_ai.auth import get_client_store
+from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -44,13 +49,39 @@ def _build_parser() -> argparse.ArgumentParser:
     ]:
         sub.add_parser(name, help=help_text).add_argument("client_id")
 
+    signing = sub.add_parser("signing-key", help="manage token-signing keys")
+    signing_sub = signing.add_subparsers(dest="signing_command", required=True)
+    signing_sub.add_parser(
+        "generate",
+        help="print a new RSA private key (PEM) to stdout; store it in your secrets manager",
+    )
+    signing_sub.add_parser("info", help="show the ids of the configured signing keys")
+
     return parser
 
 
 def _print_key(client_id: str, key: str) -> None:
     print(f"API key for {client_id!r} (shown once, store it securely):\n")
     print(f"  {key}\n")
-    print(f"Clients send it as:  Authorization: Bearer {key[:10]}...")
+    print("Exchange it for an access token with:")
+    print(f"  curl -X POST <memai-url>/auth/token -H 'Authorization: Bearer {key[:10]}...'")
+
+
+def _signing_key_command(command: str) -> None:
+    if command == "generate":
+        # Only the PEM goes to stdout, so `memai signing-key generate > key.pem` works.
+        print(generate_private_key_pem(), end="")
+        print(
+            "Store this as MEMAI_SIGNING_KEY (or a file referenced by MEMAI_SIGNING_KEY_FILE). "
+            "Do not commit it.",
+            file=sys.stderr,
+        )
+    elif command == "info":
+        keyring = get_keyring()
+        print(f"active    {keyring.active.kid}")
+        for kid in keyring.keys:
+            if kid != keyring.active.kid:
+                print(f"previous  {kid}")
 
 
 def run(argv: list[str] | None = None) -> int:
@@ -98,6 +129,8 @@ def run(argv: list[str] | None = None) -> int:
             case "enable-client":
                 store.set_active(args.client_id, True)
                 print(f"Enabled {args.client_id!r}.")
+            case "signing-key":
+                _signing_key_command(args.signing_command)
     except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

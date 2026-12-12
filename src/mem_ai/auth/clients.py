@@ -1,5 +1,8 @@
 """Per-client API keys, stored as SHA-256 hashes in a SQLite database.
 
+API keys are only used to obtain short-lived access tokens (POST /auth/token);
+API endpoints accept tokens, not keys.
+
 Only hashes are stored, so a leaked database does not leak usable keys.
 SHA-256 (not bcrypt) is the right choice here: keys are 256-bit random
 tokens, not guessable passwords, and the hash is computed on every request.
@@ -17,7 +20,7 @@ import secrets
 import sqlite3
 from collections.abc import Generator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -26,6 +29,10 @@ from mem_ai.config import get_auth_db
 logger = logging.getLogger(__name__)
 
 KEY_PREFIX = "memai_"
+# Tokens carry this many hex characters of the issuing key's hash ("kh" claim),
+# so strict mode can tell whether that key was revoked. Not enough to identify
+# or reconstruct the key.
+KEY_REF_LENGTH = 16
 DEFAULT_SCOPES = ("memory:read", "memory:write")
 # Write last_used_at at most this often per key, to avoid a DB write on every request.
 LAST_USED_RESOLUTION = timedelta(seconds=60)
@@ -33,7 +40,7 @@ LAST_USED_RESOLUTION = timedelta(seconds=60)
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _SCOPE_RE = re.compile(r"^[A-Za-z0-9:_.-]+$")
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 3
 _SCHEMA_V1 = """
 CREATE TABLE clients (
     id          TEXT PRIMARY KEY,
@@ -52,6 +59,19 @@ CREATE TABLE api_keys (
 
 CREATE INDEX api_keys_client_id ON api_keys(client_id);
 """
+
+# Version 2 was used by a since-removed Auth0 integration, which added a
+# denied_jwt_clients table. Version 3 drops that table; on databases that never
+# had it, it is a no-op. Either way the clients and keys are untouched.
+_SCHEMA_V3 = """
+DROP TABLE IF EXISTS denied_jwt_clients;
+"""
+
+
+def _run_script(conn: sqlite3.Connection, script: str) -> None:
+    for statement in script.split(";"):
+        if statement.strip():
+            conn.execute(statement)
 
 
 def generate_key() -> str:
@@ -74,10 +94,12 @@ def _ts(dt: datetime) -> str:
 
 @dataclass
 class Client:
+    """A caller: loaded from the database, or rebuilt from a verified access token."""
+
     id: str
-    scopes: list[str]
-    active: bool
-    created_at: str
+    scopes: list[str] = field(default_factory=list)
+    active: bool = True
+    created_at: str | None = None  # not carried in tokens
 
 
 def _row_to_client(row: sqlite3.Row) -> Client:
@@ -144,10 +166,10 @@ class ClientStore:
                     f"supports up to {SCHEMA_VERSION}. Upgrade memai."
                 )
             if version < 1:
-                for statement in _SCHEMA_V1.split(";"):
-                    if statement.strip():
-                        conn.execute(statement)
-            # Future migrations: `if version < 2: ...`
+                _run_script(conn, _SCHEMA_V1)
+            if version < 3:
+                _run_script(conn, _SCHEMA_V3)
+            # Future migrations: `if version < 4: ...`
             conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             conn.execute("COMMIT")
         finally:
@@ -185,6 +207,23 @@ class ClientStore:
         except sqlite3.OperationalError as exc:
             # Usage tracking must never fail a request (e.g. DB briefly locked).
             logger.warning("Could not update last_used_at: %s", exc)
+
+    def key_still_valid(self, client_id: str, key_ref: str) -> bool:
+        """Strict token mode: is the key a token was issued from still usable?
+
+        `key_ref` is the first KEY_REF_LENGTH hex characters of the key's hash,
+        as carried in the token's "kh" claim.
+        """
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT 1 FROM api_keys k JOIN clients c ON c.id = k.client_id
+                WHERE k.client_id = ? AND substr(k.key_hash, 1, ?) = ?
+                  AND k.revoked_at IS NULL AND c.active = 1
+                """,
+                (client_id, KEY_REF_LENGTH, key_ref),
+            ).fetchone()
+        return row is not None
 
     def all(self) -> list[Client]:
         with self._connect() as conn:

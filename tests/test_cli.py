@@ -65,3 +65,26 @@ def test_unknown_client_is_an_error(db_path, capsys):
 def test_serve_without_clients_is_an_error(db_path, capsys):
     assert run([]) == 1
     assert "No active clients" in capsys.readouterr().err
+
+
+def test_signing_key_generate_prints_usable_pem(capsys, monkeypatch):
+    from mem_ai.auth.signing_keys import get_keyring
+
+    assert run(["signing-key", "generate"]) == 0
+    captured = capsys.readouterr()
+    assert captured.out.startswith("-----BEGIN PRIVATE KEY-----")
+    assert "MEMAI_SIGNING_KEY" in captured.err  # guidance on stderr, PEM alone on stdout
+
+    monkeypatch.setenv("MEMAI_SIGNING_KEY", captured.out)
+    assert get_keyring().active.public_key.key_size == 3072
+
+
+def test_signing_key_info(capsys, monkeypatch):
+    from mem_ai.auth.signing_keys import get_keyring
+
+    assert run(["signing-key", "info"]) == 0
+    assert capsys.readouterr().out.split() == ["active", get_keyring().active.kid]
+
+    monkeypatch.delenv("MEMAI_SIGNING_KEY")
+    assert run(["signing-key", "info"]) == 1
+    assert "No signing key" in capsys.readouterr().err
