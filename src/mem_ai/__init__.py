@@ -1,2 +1,1 @@
-def main() -> None:
-    print("Hello from mem-ai!")
+"""mem-ai: memory for AI agents."""

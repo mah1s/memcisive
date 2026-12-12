@@ -8,3 +8,12 @@ wheels/
 
 # Virtual environments
 .venv
+
+# macOS Finder metadata (bracket classes match any letter case)
+.[Dd][Ss]_[Ss][Tt][Oo][Rr][Ee]
+
+# Local secrets
+.env
+auth.db
+auth.db-wal
+auth.db-shm
