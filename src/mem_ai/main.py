@@ -1,53 +1,70 @@
-import json
-from typing import Any
+"""The memai FastAPI application.
+
+    GET  /health                   liveness check            (public, unversioned)
+    GET  /.well-known/jwks.json    public signing keys       (public, unversioned)
+    POST /v1/auth/token            API key -> access token
+    POST /v1/addmemory             add a memory              (access token)
+
+Versioned endpoints live under /v1, so the API can change in a /v2 without
+breaking existing clients. /health and /.well-known stay at fixed, standard paths.
+"""
+
+from typing import Literal
 
 import uvicorn
-from fastapi import APIRouter, Body, Depends, FastAPI
+from fastapi import APIRouter, Depends, FastAPI
+from pydantic import BaseModel
 
+from mem_ai import memories
 from mem_ai.auth import (
-    Client,
-    auth_router,
     get_client_store,
     get_keyring,
     require_client,
-    require_scope,
+    token_router,
+    well_known_router,
 )
 from mem_ai.config import docs_enabled, get_auth_db, get_token_ttl, token_strict_mode
+from mem_ai.errors import error_responses, install_error_handlers
+
+API_PREFIX = "/v1"
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"] = "ok"
+
 
 # Open endpoints: no auth required.
-public_router = APIRouter()
-
-# Protected endpoints: every route added here requires a valid access token.
-protected_router = APIRouter(dependencies=[Depends(require_client)])
+public_router = APIRouter(tags=["health"])
 
 
-@public_router.get("/health")
-def health() -> dict[str, str]:
+@public_router.get("/health", response_model=HealthResponse)
+def health() -> HealthResponse:
     """Liveness check for nginx / uptime monitors."""
-    return {"status": "ok"}
-
-
-@protected_router.post("/addmemory")
-def add_memory(
-    payload: Any = Body(...),
-    client: Client = Depends(require_scope("memory:write")),
-) -> dict[str, str]:
-    """Accept any JSON payload and print it to stdout, tagged with the calling client."""
-    print(json.dumps({"client_id": client.id, "memory": payload}, indent=2), flush=True)
-    return {"status": "ok"}
+    return HealthResponse()
 
 
 def create_app() -> FastAPI:
     show_docs = docs_enabled()
     app = FastAPI(
         title="mem-ai",
+        version="1",
         docs_url="/docs" if show_docs else None,
         redoc_url="/redoc" if show_docs else None,
         openapi_url="/openapi.json" if show_docs else None,
     )
+    install_error_handlers(app)
+
+    # Protected endpoints: every route added here requires a valid access token.
+    protected = APIRouter(dependencies=[Depends(require_client)])
+    protected.include_router(memories.router)
+
+    v1 = APIRouter(prefix=API_PREFIX, responses=error_responses(422))
+    v1.include_router(token_router)
+    v1.include_router(protected)
+
     app.include_router(public_router)
-    app.include_router(auth_router)  # /auth/token, /.well-known/jwks.json
-    app.include_router(protected_router)
+    app.include_router(well_known_router)
+    app.include_router(v1)
     return app
 
 

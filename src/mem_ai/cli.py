@@ -64,7 +64,7 @@ def _print_key(client_id: str, key: str) -> None:
     print(f"API key for {client_id!r} (shown once, store it securely):\n")
     print(f"  {key}\n")
     print("Exchange it for an access token with:")
-    print(f"  curl -X POST <memai-url>/auth/token -H 'Authorization: Bearer {key[:10]}...'")
+    print(f"  curl -X POST <memai-url>/v1/auth/token -H 'Authorization: Bearer {key[:10]}...'")
 
 
 def _signing_key_command(command: str) -> None:

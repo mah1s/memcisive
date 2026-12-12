@@ -1,18 +1,26 @@
-"""Public authentication endpoints: token exchange and the public signing keys."""
+"""Authentication endpoints.
 
-from typing import Any
+    token_router      POST /auth/token           mounted under /v1
+    well_known_router GET  /.well-known/jwks.json  unversioned: a standard location
+"""
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Response, status
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from fastapi import APIRouter, Body, Depends, Response, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from mem_ai.auth.dependencies import ApiKeyCaller, require_api_key_client
 from mem_ai.auth.signing_keys import Keyring, get_keyring
 from mem_ai.auth.tokens import issue_token
+from mem_ai.errors import APIError, error_responses
 
-router = APIRouter()
+token_router = APIRouter(tags=["auth"])
+well_known_router = APIRouter(tags=["auth"])
 
 
 class TokenRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     scope: str | None = Field(
         default=None,
         description="Space-separated scopes to request. Must be a subset of the API key's "
@@ -22,13 +30,30 @@ class TokenRequest(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    access_token: str
-    token_type: str = "Bearer"
-    expires_in: int
-    scope: str
+    access_token: str = Field(description="Send as `Authorization: Bearer <access_token>`.")
+    token_type: Literal["Bearer"] = "Bearer"
+    expires_in: int = Field(description="Seconds until the token expires.", examples=[900])
+    scope: str = Field(description="Space-separated scopes granted.", examples=["memory:read memory:write"])
 
 
-@router.post("/auth/token", response_model=TokenResponse, tags=["auth"])
+class JWK(BaseModel):
+    kty: Literal["RSA"]
+    use: Literal["sig"]
+    alg: Literal["RS256"]
+    kid: str
+    n: str
+    e: str
+
+
+class JWKS(BaseModel):
+    keys: list[JWK]
+
+
+@token_router.post(
+    "/auth/token",
+    response_model=TokenResponse,
+    responses=error_responses(400, 401, 422),
+)
 def create_token(
     response: Response,
     caller: ApiKeyCaller = Depends(require_api_key_client),
@@ -39,12 +64,14 @@ def create_token(
     granted = caller.client.scopes
     if request is not None and request.scope is not None:
         wanted = request.scope.split()
-        extra = sorted(set(wanted) - set(granted))
-        if not wanted or extra:
+        unavailable = sorted(set(wanted) - set(granted))
+        if not wanted or unavailable:
             # RFC 6749 section 5.2: invalid_scope is a 400.
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail={"error": "invalid_scope", "unavailable": extra},
+            raise APIError(
+                status.HTTP_400_BAD_REQUEST,
+                "invalid_scope",
+                "Requested scopes are empty or not available to this API key.",
+                details={"unavailable_scopes": unavailable},
             )
         granted = [s for s in granted if s in wanted]
 
@@ -59,8 +86,8 @@ def create_token(
     )
 
 
-@router.get("/.well-known/jwks.json", tags=["auth"])
-def jwks(response: Response, keyring: Keyring = Depends(get_keyring)) -> dict[str, Any]:
+@well_known_router.get("/.well-known/jwks.json", response_model=JWKS)
+def jwks(response: Response, keyring: Keyring = Depends(get_keyring)) -> JWKS:
     """memai's public signing keys, for services that verify memai tokens themselves."""
     response.headers["Cache-Control"] = "public, max-age=300"
-    return keyring.jwks()
+    return JWKS.model_validate(keyring.jwks())

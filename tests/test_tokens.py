@@ -37,7 +37,7 @@ def sign(key, kid=None, **overrides):
 
 
 def test_well_formed_token_signed_by_active_key_is_accepted(client, signing_key):
-    assert add_memory(client, sign(signing_key)).status_code == 200
+    assert add_memory(client, sign(signing_key)).status_code == 201
 
 
 @pytest.mark.parametrize(
@@ -65,7 +65,7 @@ def test_issuer_and_audience_are_configurable(client, store, api_key, monkeypatc
     token = get_token(client, api_key)
     claims = jwt.decode(token, options={"verify_signature": False})
     assert (claims["iss"], claims["aud"]) == ("https://memai.example.com", "memai-prod")
-    assert add_memory(client, token).status_code == 200
+    assert add_memory(client, token).status_code == 201
 
     # A token from a server with different settings is rejected here.
     monkeypatch.setenv("MEMAI_TOKEN_AUDIENCE", "memai-staging")
@@ -149,13 +149,13 @@ def test_rotation_keeps_old_tokens_valid_until_key_is_dropped(client, api_key, s
 
     new_token = get_token(client, api_key)
     assert jwt.get_unverified_header(new_token)["kid"] != old_kid
-    assert add_memory(client, old_token).status_code == 200
-    assert add_memory(client, new_token).status_code == 200
+    assert add_memory(client, old_token).status_code == 201
+    assert add_memory(client, new_token).status_code == 201
 
     # Drop the previous key: tokens it signed stop working.
     monkeypatch.delenv("MEMAI_PREVIOUS_SIGNING_KEYS")
     assert add_memory(client, old_token).status_code == 401
-    assert add_memory(client, new_token).status_code == 200
+    assert add_memory(client, new_token).status_code == 201
 
 
 def test_previous_keys_accept_several_pem_blocks(other_key, monkeypatch):
@@ -172,12 +172,12 @@ def test_signing_key_from_file(client, api_key, signing_key, tmp_path, monkeypat
     path.write_text(private_pem(signing_key))
     monkeypatch.delenv("MEMAI_SIGNING_KEY")
     monkeypatch.setenv("MEMAI_SIGNING_KEY_FILE", str(path))
-    assert add_memory(client, get_token(client, api_key)).status_code == 200
+    assert add_memory(client, get_token(client, api_key)).status_code == 201
 
 
 def test_signing_key_with_escaped_newlines(client, api_key, signing_key, monkeypatch):
     monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key).replace("\n", "\\n"))
-    assert add_memory(client, get_token(client, api_key)).status_code == 200
+    assert add_memory(client, get_token(client, api_key)).status_code == 201
 
 
 @pytest.mark.parametrize(
@@ -208,7 +208,7 @@ def test_invalid_signing_key_config_is_an_error(monkeypatch, signing_key, other_
 def test_missing_signing_key_makes_token_endpoint_fail_closed(client, api_key, monkeypatch):
     monkeypatch.delenv("MEMAI_SIGNING_KEY")
     with pytest.raises(RuntimeError):
-        client.post("/auth/token", headers=bearer(api_key))
+        client.post("/v1/auth/token", headers=bearer(api_key))
 
 
 # ---- other settings ------------------------------------------------------------------

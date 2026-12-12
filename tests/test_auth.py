@@ -39,7 +39,7 @@ def test_docs_hidden_in_production(monkeypatch):
 
 def test_token_exchange(client, store):
     key = store.create("agent")
-    r = client.post("/auth/token", headers=bearer(key))
+    r = client.post("/v1/auth/token", headers=bearer(key))
     assert r.status_code == 200
     body = r.json()
     assert body["token_type"] == "Bearer"
@@ -58,30 +58,30 @@ def test_token_exchange(client, store):
 def test_token_ttl_is_configurable(client, store, monkeypatch):
     monkeypatch.setenv("MEMAI_TOKEN_TTL", "120")
     key = store.create("agent")
-    assert client.post("/auth/token", headers=bearer(key)).json()["expires_in"] == 120
+    assert client.post("/v1/auth/token", headers=bearer(key)).json()["expires_in"] == 120
 
 
 def test_token_endpoint_rejects_bad_keys(client, store):
     store.create("agent")
-    assert client.post("/auth/token").status_code == 401
-    assert client.post("/auth/token", headers=bearer("memai_not-a-key")).status_code == 401
-    assert client.post("/auth/token", headers=bearer("not-even-a-key")).status_code == 401
+    assert client.post("/v1/auth/token").status_code == 401
+    assert client.post("/v1/auth/token", headers=bearer("memai_not-a-key")).status_code == 401
+    assert client.post("/v1/auth/token", headers=bearer("not-even-a-key")).status_code == 401
 
 
 def test_token_endpoint_does_not_accept_tokens(client, store):
     token = get_token(client, store.create("agent"))
-    assert client.post("/auth/token", headers=bearer(token)).status_code == 401
+    assert client.post("/v1/auth/token", headers=bearer(token)).status_code == 401
 
 
 def test_disabled_client_or_revoked_key_gets_no_token(client, store):
     old = store.create("agent")
     new = store.rotate_key("agent")
     store.revoke_old_keys("agent")
-    assert client.post("/auth/token", headers=bearer(old)).status_code == 401
-    assert client.post("/auth/token", headers=bearer(new)).status_code == 200
+    assert client.post("/v1/auth/token", headers=bearer(old)).status_code == 401
+    assert client.post("/v1/auth/token", headers=bearer(new)).status_code == 200
 
     store.set_active("agent", False)
-    assert client.post("/auth/token", headers=bearer(new)).status_code == 401
+    assert client.post("/v1/auth/token", headers=bearer(new)).status_code == 401
 
 
 def test_scope_can_be_narrowed_not_widened(client, store):
@@ -89,12 +89,14 @@ def test_scope_can_be_narrowed_not_widened(client, store):
     read_only = get_token(client, key, scope="memory:read")
     assert add_memory(client, read_only).status_code == 403
 
-    r = client.post("/auth/token", headers=bearer(key), json={"scope": "memory:read admin"})
+    r = client.post("/v1/auth/token", headers=bearer(key), json={"scope": "memory:read admin"})
     assert r.status_code == 400
-    assert r.json()["detail"] == {"error": "invalid_scope", "unavailable": ["admin"]}
+    body = r.json()
+    assert body["error"] == "invalid_scope"
+    assert body["details"] == {"unavailable_scopes": ["admin"]}
 
     reader_key = store.create("reader", scopes=["memory:read"])
-    r = client.post("/auth/token", headers=bearer(reader_key), json={"scope": "memory:write"})
+    r = client.post("/v1/auth/token", headers=bearer(reader_key), json={"scope": "memory:write"})
     assert r.status_code == 400
 
 
@@ -103,23 +105,29 @@ def test_scope_can_be_narrowed_not_widened(client, store):
 
 def test_token_grants_access_and_identifies_client(client, store, capsys):
     token = get_token(client, store.create("agent-a"))
-    r = add_memory(client, token, {"m": 1})
-    assert r.status_code == 200
-    assert json.loads(capsys.readouterr().out) == {"client_id": "agent-a", "memory": {"m": 1}}
+    r = add_memory(client, token, {"content": "likes tea", "metadata": {"source": "chat"}})
+    assert r.status_code == 201
+    memory = r.json()
+    assert memory["client_id"] == "agent-a"
+    assert memory["content"] == "likes tea"
+    assert memory["metadata"] == {"source": "chat"}
+    assert memory["id"] and memory["created_at"]
+    assert json.loads(capsys.readouterr().out) == memory  # printed to stdout as well
 
 
 def test_api_key_is_rejected_on_api_endpoints(client, store):
     key = store.create("agent")
     r = add_memory(client, key)
     assert r.status_code == 401
-    assert "/auth/token" in r.json()["detail"]
+    assert r.json()["error"] == "invalid_token"
+    assert "/v1/auth/token" in r.json()["error_description"]
 
 
 def test_missing_or_non_bearer_credentials_are_401(client):
-    r = client.post("/addmemory", json={})
+    r = client.post("/v1/addmemory", json={})
     assert r.status_code == 401
     assert r.headers["www-authenticate"] == "Bearer"
-    r = client.post("/addmemory", json={}, headers={"Authorization": "Basic abc"})
+    r = client.post("/v1/addmemory", json={}, headers={"Authorization": "Basic abc"})
     assert r.status_code == 401
 
 
@@ -137,17 +145,17 @@ def test_stateless_mode_tokens_survive_revocation_until_expiry(client, store):
     key = store.create("agent")
     token = get_token(client, key)
     store.set_active("agent", False)
-    assert add_memory(client, token).status_code == 200  # by design, until it expires
+    assert add_memory(client, token).status_code == 201  # by design, until it expires
 
 
 def test_strict_mode_rejects_tokens_of_disabled_clients(client, store, monkeypatch):
     monkeypatch.setenv("MEMAI_TOKEN_STRICT", "true")
     token = get_token(client, store.create("agent"))
-    assert add_memory(client, token).status_code == 200
+    assert add_memory(client, token).status_code == 201
     store.set_active("agent", False)
     assert add_memory(client, token).status_code == 401
     store.set_active("agent", True)
-    assert add_memory(client, token).status_code == 200
+    assert add_memory(client, token).status_code == 201
 
 
 def test_strict_mode_rejects_tokens_of_revoked_keys(client, store, monkeypatch):
@@ -156,14 +164,14 @@ def test_strict_mode_rejects_tokens_of_revoked_keys(client, store, monkeypatch):
     new_token = get_token(client, store.rotate_key("agent"))
     store.revoke_old_keys("agent")
     assert add_memory(client, old_token).status_code == 401
-    assert add_memory(client, new_token).status_code == 200
+    assert add_memory(client, new_token).status_code == 201
 
 
 def test_changes_from_another_process_apply_immediately(client, store, db_path):
     store.create("existing")
     # A separate store instance stands in for the CLI running in another process.
     key = ClientStore(db_path).create("added-later")
-    assert add_memory(client, get_token(client, key)).status_code == 200
+    assert add_memory(client, get_token(client, key)).status_code == 201
 
 
 # ---- startup ---------------------------------------------------------------------

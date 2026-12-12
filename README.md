@@ -31,33 +31,27 @@ Real environment variables take precedence over `.env`.
 
 Clients authenticate in two steps:
 
-1. **Exchange the API key for an access token** at `POST /auth/token`. This is the only endpoint that accepts an API key.
+1. **Exchange the API key for an access token** at `POST /v1/auth/token`. This is the only endpoint that accepts an API key.
 2. **Call the API with the access token** until it expires (15 minutes by default), then get a new one.
 
 ```sh
 # 1. API key → access token
-curl -X POST localhost:8282/auth/token -H "Authorization: Bearer $MEMAI_API_KEY"
+curl -X POST localhost:8282/v1/auth/token -H "Authorization: Bearer $MEMAI_API_KEY"
 # → {"access_token":"eyJ…","token_type":"Bearer","expires_in":900,"scope":"memory:read memory:write"}
 
 # Optionally ask for fewer scopes than the key has:
-curl -X POST localhost:8282/auth/token -H "Authorization: Bearer $MEMAI_API_KEY" \
+curl -X POST localhost:8282/v1/auth/token -H "Authorization: Bearer $MEMAI_API_KEY" \
   -H 'Content-Type: application/json' -d '{"scope":"memory:read"}'
 
 # 2. Access token → API
-curl -X POST localhost:8282/addmemory \
+curl -X POST localhost:8282/v1/addmemory \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"message":"hello"}'
+  -d '{"content":"The user prefers concise answers.","metadata":{"source":"chat"}}'
+# → 201 {"id":"…","client_id":"my-agent","content":"…","metadata":{"source":"chat"},"created_at":"…"}
 ```
 
 Clients should cache the token and request a new one shortly before `expires_in` runs out, not once per call.
-
-| Situation | Response |
-|---|---|
-| Wrong, missing, revoked or disabled API key at `/auth/token` | `401` |
-| Requesting a scope the key doesn't have | `400` (`invalid_scope`) |
-| Missing, invalid or expired access token, or an API key sent to an API endpoint | `401` |
-| Valid token without the needed scope | `403` |
 
 Access tokens are JWTs signed by memai (RS256). Any memai server with the same signing keys can verify them without a database lookup.
 
@@ -102,12 +96,39 @@ Other services can verify memai tokens themselves using the public keys at `GET 
 
 ## Endpoints
 
+API endpoints are versioned under `/v1`. `/health` and `/.well-known/jwks.json` stay at fixed paths.
+
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/health` | none | Liveness check |
 | GET | `/.well-known/jwks.json` | none | memai's public signing keys |
-| POST | `/auth/token` | API key | Exchange an API key for an access token |
-| POST | `/addmemory` | access token, `memory:write` | Accepts any JSON and prints it to stdout with the client's id |
+| POST | `/v1/auth/token` | API key | Exchange an API key for an access token. Body (optional): `{"scope": "…"}` |
+| POST | `/v1/addmemory` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201` with the memory. Not stored yet: printed to stdout. |
+
+Request bodies reject unknown fields. `content` is required (1–100,000 characters); `metadata` is an optional JSON object. The full schema is at `/docs` in development.
+
+### Errors
+
+Every error response has the same shape:
+
+```json
+{"error": "invalid_token", "error_description": "Invalid or expired access token."}
+```
+
+`error` is a stable, machine-readable code; `error_description` is for humans and may change. Some errors add a `details` field.
+
+| Status | `error` | When |
+|---|---|---|
+| 400 | `invalid_scope` | Token request asks for scopes the key doesn't have. `details.unavailable_scopes` lists them. |
+| 401 | `invalid_client` | Missing, wrong, revoked or disabled API key at `/v1/auth/token` |
+| 401 | `invalid_token` | Missing, invalid, expired or revoked access token, or an API key sent to an API endpoint |
+| 403 | `insufficient_scope` | Valid token without the needed scope. `details.required_scope` names it. |
+| 404 | `not_found` | Unknown path |
+| 405 | `method_not_allowed` | Wrong HTTP method |
+| 422 | `invalid_request` | Malformed JSON or invalid body. `details` lists each problem's location and message. |
+| 500 | `server_error` | Unexpected server error (details are logged, not returned) |
+
+Authentication is checked before the request body, so unauthenticated callers get `401`, never `422`.
 
 ## Tests
 
