@@ -11,15 +11,21 @@
     memai signing-key generate    print a new token-signing private key (PEM)
     memai signing-key info        show the configured signing keys' ids
 
-Clients live in a SQLite database (MEMAI_AUTH_DB, default auth.db); changes
-apply to new token requests immediately. Already-issued tokens stay valid until
-they expire, unless MEMAI_TOKEN_STRICT is on.
+    memai db upgrade              apply database migrations
+    memai db status               show the current and latest schema revision
+
+Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
+changes apply to new token requests immediately. Already-issued tokens stay
+valid until they expire, unless MEMAI_TOKEN_STRICT is on.
 """
 
 import argparse
-import sqlite3
 import sys
 
+import psycopg
+from psycopg_pool import PoolTimeout
+
+from mem_ai import db
 from mem_ai.auth import get_client_store
 from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
 
@@ -57,7 +63,24 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     signing_sub.add_parser("info", help="show the ids of the configured signing keys")
 
+    database = sub.add_parser("db", help="manage the database schema")
+    database_sub = database.add_subparsers(dest="db_command", required=True)
+    database_sub.add_parser("upgrade", help="apply all pending migrations")
+    database_sub.add_parser("status", help="show the current and latest schema revision")
+
     return parser
+
+
+def _db_command(command: str) -> None:
+    if command == "upgrade":
+        db.upgrade()
+        print(f"Database is at the latest schema revision ({db.head_revision()}).")
+    elif command == "status":
+        current, head = db.current_revision(), db.head_revision()
+        print(f"current  {current or '(not migrated)'}")
+        print(f"latest   {head}")
+        if current != head:
+            print("Run: memai db upgrade")
 
 
 def _print_key(client_id: str, key: str) -> None:
@@ -86,9 +109,16 @@ def _signing_key_command(command: str) -> None:
 
 def run(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
-    store = get_client_store()
 
     try:
+        match args.command:
+            case "signing-key":  # needs no database
+                _signing_key_command(args.signing_command)
+                return 0
+            case "db":
+                _db_command(args.db_command)
+                return 0
+        store = get_client_store()
         match args.command:
             case None | "serve":
                 from mem_ai.main import serve
@@ -107,7 +137,7 @@ def run(argv: list[str] | None = None) -> int:
             case "list-clients":
                 clients = store.all()
                 if not clients:
-                    print(f"No clients in {store.path}")
+                    print("No clients yet. Create one with: memai create-client <client-id>")
                 for c in clients:
                     state = "active" if c.active else "disabled"
                     n_keys, last_used = store.key_summary(c.id)
@@ -129,11 +159,14 @@ def run(argv: list[str] | None = None) -> int:
             case "enable-client":
                 store.set_active(args.client_id, True)
                 print(f"Enabled {args.client_id!r}.")
-            case "signing-key":
-                _signing_key_command(args.signing_command)
-    except (ValueError, RuntimeError, OSError, sqlite3.Error) as exc:
+    except (psycopg.OperationalError, PoolTimeout) as exc:
+        print(f"error: cannot reach the database: {exc}", file=sys.stderr)
+        return 1
+    except (ValueError, RuntimeError, OSError, psycopg.Error) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
+    finally:
+        db.close_pools()
     return 0
 
 

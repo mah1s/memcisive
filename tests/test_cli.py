@@ -1,36 +1,28 @@
-import pytest
-
-from mem_ai.auth import ClientStore
+from mem_ai import db
+from mem_ai.auth import get_client_store
 from mem_ai.cli import run
-
-
-@pytest.fixture
-def db_path(tmp_path, monkeypatch):
-    path = tmp_path / "auth.db"
-    monkeypatch.setenv("MEMAI_AUTH_DB", str(path))
-    return path
 
 
 def _printed_key(out: str) -> str:
     return next(w for w in out.split() if w.startswith("memai_") and not w.endswith("..."))
 
 
-def test_create_client_prints_working_key(db_path, capsys):
+def test_create_client_prints_working_key(capsys):
     assert run(["create-client", "agent", "--scopes", "memory:read"]) == 0
     key = _printed_key(capsys.readouterr().out)
-    client = ClientStore(db_path).authenticate(key)
+    client = get_client_store().authenticate(key)
     assert client is not None
     assert client.id == "agent"
     assert client.scopes == ["memory:read"]
 
 
-def test_duplicate_client_is_an_error(db_path, capsys):
+def test_duplicate_client_is_an_error(capsys):
     run(["create-client", "agent"])
     assert run(["create-client", "agent"]) == 1
     assert "already exists" in capsys.readouterr().err
 
 
-def test_list_disable_enable(db_path, capsys):
+def test_list_disable_enable(capsys):
     run(["create-client", "agent"])
     capsys.readouterr()
 
@@ -44,7 +36,7 @@ def test_list_disable_enable(db_path, capsys):
     assert "active" in capsys.readouterr().out
 
 
-def test_rotate_and_revoke(db_path, capsys):
+def test_rotate_and_revoke(capsys):
     run(["create-client", "agent"])
     old = _printed_key(capsys.readouterr().out)
     assert run(["rotate-key", "agent"]) == 0
@@ -52,17 +44,17 @@ def test_rotate_and_revoke(db_path, capsys):
 
     assert run(["revoke-old-keys", "agent"]) == 0
     assert "Revoked 1" in capsys.readouterr().out
-    store = ClientStore(db_path)
+    store = get_client_store()
     assert store.authenticate(old) is None
     assert store.authenticate(new) is not None
 
 
-def test_unknown_client_is_an_error(db_path, capsys):
+def test_unknown_client_is_an_error(capsys):
     assert run(["rotate-key", "nobody"]) == 1
     assert "No client" in capsys.readouterr().err
 
 
-def test_serve_without_clients_is_an_error(db_path, capsys):
+def test_serve_without_clients_is_an_error(capsys):
     assert run([]) == 1
     assert "No active clients" in capsys.readouterr().err
 
@@ -88,3 +80,24 @@ def test_signing_key_info(capsys, monkeypatch):
     monkeypatch.delenv("MEMAI_SIGNING_KEY")
     assert run(["signing-key", "info"]) == 1
     assert "No signing key" in capsys.readouterr().err
+
+
+def test_db_status_and_upgrade(capsys):
+    assert run(["db", "status"]) == 0
+    out = capsys.readouterr().out
+    assert f"current  {db.head_revision()}" in out and "Run:" not in out
+
+    assert run(["db", "upgrade"]) == 0
+    assert "latest schema revision" in capsys.readouterr().out
+
+
+def test_unreachable_database_is_a_clear_error(capsys, monkeypatch):
+    monkeypatch.setenv("MEMAI_DATABASE_URL", "postgresql://memai:memai@127.0.0.1:1/memai")
+    monkeypatch.setattr(db, "POOL_TIMEOUT_SECONDS", 1)
+    assert run(["list-clients"]) == 1
+    assert "cannot reach the database" in capsys.readouterr().err
+
+
+def test_signing_key_commands_need_no_database(capsys, monkeypatch):
+    monkeypatch.delenv("MEMAI_DATABASE_URL")
+    assert run(["signing-key", "info"]) == 0

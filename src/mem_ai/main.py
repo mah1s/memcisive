@@ -1,21 +1,25 @@
 """The memai FastAPI application.
 
-    GET  /health                   liveness check            (public, unversioned)
-    GET  /.well-known/jwks.json    public signing keys       (public, unversioned)
+    GET  /health                   liveness: the process is up      (public, unversioned)
+    GET  /ready                    readiness: the database is usable (public, unversioned)
+    GET  /.well-known/jwks.json    public signing keys              (public, unversioned)
     POST /v1/auth/token            API key -> access token
-    POST /v1/addmemory             add a memory              (access token)
+    POST /v1/memories              add a memory                     (access token)
 
 Versioned endpoints live under /v1, so the API can change in a /v2 without
-breaking existing clients. /health and /.well-known stay at fixed, standard paths.
+breaking existing clients. /health, /ready and /.well-known stay at fixed paths.
 """
 
+import logging
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from typing import Literal
 
 import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
 from pydantic import BaseModel
 
-from mem_ai import memories
+from mem_ai import db, memories
 from mem_ai.auth import (
     get_client_store,
     get_keyring,
@@ -23,8 +27,10 @@ from mem_ai.auth import (
     token_router,
     well_known_router,
 )
-from mem_ai.config import docs_enabled, get_auth_db, get_token_ttl, token_strict_mode
-from mem_ai.errors import error_responses, install_error_handlers
+from mem_ai.config import docs_enabled, get_token_ttl, token_strict_mode
+from mem_ai.errors import APIError, error_responses, install_error_handlers
+
+logger = logging.getLogger(__name__)
 
 API_PREFIX = "/v1"
 
@@ -33,14 +39,37 @@ class HealthResponse(BaseModel):
     status: Literal["ok"] = "ok"
 
 
+class ReadyResponse(BaseModel):
+    status: Literal["ready"] = "ready"
+
+
 # Open endpoints: no auth required.
 public_router = APIRouter(tags=["health"])
 
 
 @public_router.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    """Liveness check for nginx / uptime monitors."""
+    """Liveness: the process is running. Does not touch the database, so a
+    database outage doesn't make orchestrators restart healthy processes."""
     return HealthResponse()
+
+
+@public_router.get("/ready", response_model=ReadyResponse, responses=error_responses(503))
+def ready() -> ReadyResponse:
+    """Readiness: this instance can serve requests (database reachable).
+    Load balancers should route traffic only to instances returning 200."""
+    try:
+        db.ping()
+    except Exception as exc:  # any failure means "not ready"
+        logger.warning("Readiness check failed: %s", exc)
+        raise APIError(503, "service_unavailable", "Database is not reachable.") from None
+    return ReadyResponse()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    yield
+    db.close_pools()
 
 
 def create_app() -> FastAPI:
@@ -51,6 +80,7 @@ def create_app() -> FastAPI:
         docs_url="/docs" if show_docs else None,
         redoc_url="/redoc" if show_docs else None,
         openapi_url="/openapi.json" if show_docs else None,
+        lifespan=lifespan,
     )
     install_error_handlers(app)
 
@@ -71,18 +101,16 @@ def create_app() -> FastAPI:
 app = create_app()
 
 
-def check_auth_config() -> None:
-    """Fail closed: raise unless tokens can be issued and verified."""
+def check_startup() -> None:
+    """Fail closed: raise unless the database is ready and tokens can be issued."""
     get_keyring()  # signing key present and valid
     get_token_ttl()
     token_strict_mode()
+    db.check_schema()  # reachable and fully migrated
     if not any(c.active for c in get_client_store().all()):
-        raise RuntimeError(
-            f"No active clients in {get_auth_db()}. "
-            "Create one with: memai create-client <client-id>"
-        )
+        raise RuntimeError("No active clients. Create one with: memai create-client <client-id>")
 
 
 def serve(host: str = "127.0.0.1", port: int = 8282) -> None:
-    check_auth_config()
+    check_startup()
     uvicorn.run(app, host=host, port=port, log_level="info")

@@ -14,7 +14,12 @@ wheels/
 
 # Local secrets
 .env
+*.pem
+
+# Old SQLite auth database (no longer used; safe to delete)
 auth.db
 auth.db-wal
 auth.db-shm
-*.pem
+
+# Local docker files
+docker-compose.yml

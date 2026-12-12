@@ -22,9 +22,39 @@ def docs_enabled() -> bool:
     return get_env() == "development"
 
 
-def get_auth_db() -> Path:
-    """Path of the SQLite database holding API clients and their key hashes."""
-    return Path(os.getenv("MEMAI_AUTH_DB", "auth.db")).expanduser()
+# ---- database ----------------------------------------------------------------
+
+DEFAULT_DB_POOL_SIZE = 10
+
+
+def get_database_url() -> str:
+    """PostgreSQL connection URL, e.g. postgresql://user:pass@host:5432/memai.
+
+    Read from MEMAI_DATABASE_URL or the file named by MEMAI_DATABASE_URL_FILE,
+    since it usually contains a password.
+    """
+    url = (_read_secret("MEMAI_DATABASE_URL") or "").strip()
+    if not url:
+        raise RuntimeError(
+            "MEMAI_DATABASE_URL is not set, e.g. postgresql://memai:memai@127.0.0.1:5432/memai"
+        )
+    if not url.startswith(("postgresql://", "postgres://")):
+        raise RuntimeError("MEMAI_DATABASE_URL must start with postgresql://")
+    return url
+
+
+def get_db_pool_size() -> int:
+    """Maximum database connections per memai process."""
+    raw = os.getenv("MEMAI_DB_POOL_SIZE", "").strip()
+    if not raw:
+        return DEFAULT_DB_POOL_SIZE
+    try:
+        size = int(raw)
+    except ValueError:
+        raise RuntimeError(f"MEMAI_DB_POOL_SIZE must be a whole number; got {raw!r}.") from None
+    if not 1 <= size <= 100:
+        raise RuntimeError(f"MEMAI_DB_POOL_SIZE must be between 1 and 100; got {size}.")
+    return size
 
 
 # ---- access tokens -----------------------------------------------------------
