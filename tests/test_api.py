@@ -26,7 +26,9 @@ def assert_error(response, status: int, code: str):
 
 
 def test_unversioned_api_paths_are_gone(client, store, token):
-    assert_error(client.post("/addmemory", json={"content": "x"}, headers=bearer(token)), 404, "not_found")
+    for old_path in ("/addmemory", "/v1/addmemory", "/memories"):
+        r = client.post(old_path, json={"content": "x"}, headers=bearer(token))
+        assert_error(r, 404, "not_found")
     assert_error(client.post("/auth/token", headers=bearer(store.create("other"))), 404, "not_found")
 
 
@@ -92,7 +94,7 @@ def test_unexpected_server_error_hides_internals(store, monkeypatch):
     ids=["missing", "empty", "too-long", "wrong-type", "metadata-type", "unknown-field"],
 )
 def test_invalid_memory_is_422(client, token, payload, field):
-    r = client.post("/v1/addmemory", json=payload, headers=bearer(token))
+    r = client.post("/v1/memories", json=payload, headers=bearer(token))
     body = assert_error(r, 422, "invalid_request")
     assert any(d["loc"][-1] == field for d in body["details"])
     for detail in body["details"]:
@@ -101,7 +103,7 @@ def test_invalid_memory_is_422(client, token, payload, field):
 
 def test_malformed_json_is_422(client, token):
     r = client.post(
-        "/v1/addmemory",
+        "/v1/memories",
         content=b"{not json",
         headers={**bearer(token), "Content-Type": "application/json"},
     )
@@ -110,7 +112,7 @@ def test_malformed_json_is_422(client, token):
 
 def test_auth_is_checked_before_validation(client):
     # Unauthenticated callers learn nothing about the request schema.
-    assert_error(client.post("/v1/addmemory", json={"bad": "body"}), 401, "invalid_token")
+    assert_error(client.post("/v1/memories", json={"bad": "body"}), 401, "invalid_token")
 
 
 def test_token_request_rejects_unknown_fields(client, store):
@@ -129,12 +131,14 @@ def test_memory_metadata_defaults_to_empty(client, token):
 
 def test_openapi_documents_versioned_paths_and_models(client):
     spec = client.get("/openapi.json").json()
-    assert set(spec["paths"]) == {"/health", "/.well-known/jwks.json", "/v1/auth/token", "/v1/addmemory"}
+    assert set(spec["paths"]) == {
+        "/health", "/ready", "/.well-known/jwks.json", "/v1/auth/token", "/v1/memories",
+    }
     schemas = spec["components"]["schemas"]
     for name in ("ErrorResponse", "MemoryCreate", "Memory", "TokenRequest", "TokenResponse", "JWKS"):
         assert name in schemas
 
-    add_memory_op = spec["paths"]["/v1/addmemory"]["post"]
+    add_memory_op = spec["paths"]["/v1/memories"]["post"]
     assert set(add_memory_op["responses"]) >= {"201", "401", "403", "422"}
     error_ref = add_memory_op["responses"]["422"]["content"]["application/json"]["schema"]["$ref"]
     assert error_ref.endswith("/ErrorResponse")

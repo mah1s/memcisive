@@ -1,13 +1,12 @@
 """API keys, the token exchange, and calling the API with tokens."""
 
 import json
-import sqlite3
-import stat
 
 import jwt
 import pytest
 from conftest import add_memory, bearer, get_token
 from fastapi.testclient import TestClient
+from psycopg_pool import ConnectionPool
 
 from mem_ai.auth import ClientStore
 from mem_ai.auth.clients import hash_key
@@ -124,10 +123,10 @@ def test_api_key_is_rejected_on_api_endpoints(client, store):
 
 
 def test_missing_or_non_bearer_credentials_are_401(client):
-    r = client.post("/v1/addmemory", json={})
+    r = client.post("/v1/memories", json={})
     assert r.status_code == 401
     assert r.headers["www-authenticate"] == "Bearer"
-    r = client.post("/v1/addmemory", json={}, headers={"Authorization": "Basic abc"})
+    r = client.post("/v1/memories", json={}, headers={"Authorization": "Basic abc"})
     assert r.status_code == 401
 
 
@@ -167,10 +166,12 @@ def test_strict_mode_rejects_tokens_of_revoked_keys(client, store, monkeypatch):
     assert add_memory(client, new_token).status_code == 201
 
 
-def test_changes_from_another_process_apply_immediately(client, store, db_path):
+def test_changes_from_another_server_apply_immediately(client, store, migrated_database):
     store.create("existing")
-    # A separate store instance stands in for the CLI running in another process.
-    key = ClientStore(db_path).create("added-later")
+    # A separate store with its own connection pool stands in for the CLI, or
+    # another memai server, sharing the same database.
+    with ConnectionPool(migrated_database, min_size=1, max_size=1) as other_pool:
+        key = ClientStore(other_pool).create("added-later")
     assert add_memory(client, get_token(client, key)).status_code == 201
 
 
@@ -194,51 +195,6 @@ def test_serve_fails_without_signing_key(store, monkeypatch):
 
 
 # ---- storage ---------------------------------------------------------------------
-
-
-def test_db_stores_only_hashes_and_is_private(store, db_path):
-    key = store.create("agent")
-    assert key.encode() not in db_path.read_bytes()
-    with sqlite3.connect(db_path) as conn:
-        stored = conn.execute("SELECT key_hash FROM api_keys").fetchone()[0]
-    assert stored == hash_key(key)
-    assert stat.S_IMODE(db_path.stat().st_mode) == 0o600
-
-
-def test_schema_version_is_set(store, db_path):
-    store.all()
-    with sqlite3.connect(db_path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 3
-        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
-
-
-def test_database_from_auth0_version_is_cleaned_up(db_path):
-    from mem_ai.auth import clients as clients_module
-
-    # A version-2 database as written by the removed Auth0 integration.
-    with sqlite3.connect(db_path) as conn:
-        clients_module._run_script(conn, clients_module._SCHEMA_V1)
-        conn.execute("CREATE TABLE denied_jwt_clients (id TEXT PRIMARY KEY)")
-        conn.execute(
-            "INSERT INTO clients VALUES ('old', 'memory:write', 1, '2026-12-01T00:00:00+00:00')"
-        )
-        conn.execute(
-            "INSERT INTO api_keys (key_hash, client_id, created_at) VALUES (?, 'old', ?)",
-            (hash_key("memai_old"), "2026-12-01T00:00:00+00:00"),
-        )
-        conn.execute("PRAGMA user_version = 2")
-    store = ClientStore(db_path)
-    assert store.authenticate("memai_old").id == "old"  # existing keys survive
-    with sqlite3.connect(db_path) as conn:
-        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert "denied_jwt_clients" not in tables
-
-
-def test_newer_schema_is_refused(db_path):
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("PRAGMA user_version = 99")
-    with pytest.raises(RuntimeError, match="schema version 99"):
-        ClientStore(db_path).all()
 
 
 def test_last_used_is_recorded_on_token_exchange(client, store):

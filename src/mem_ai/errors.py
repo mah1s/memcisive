@@ -13,6 +13,8 @@ from typing import Any
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from psycopg import OperationalError
+from psycopg_pool import PoolTimeout
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -82,6 +84,13 @@ async def _handle_validation_error(request: Request, exc: RequestValidationError
     return _json(422, "invalid_request", "The request body or parameters are invalid.", details)
 
 
+async def _handle_database_unavailable(request: Request, exc: Exception) -> JSONResponse:
+    # Connection refused, database restarting, or no free pooled connection in time.
+    logger.error("Database unavailable on %s %s: %s", request.method, request.url.path, exc)
+    return _json(503, "service_unavailable", "The service is temporarily unavailable.",
+                 headers={"Retry-After": "5"})
+
+
 async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     logger.exception("Unhandled error on %s %s", request.method, request.url.path)
     return _json(500, "server_error", "Internal server error.")
@@ -90,4 +99,6 @@ async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResp
 def install_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _handle_http_exception)
     app.add_exception_handler(RequestValidationError, _handle_validation_error)
+    app.add_exception_handler(OperationalError, _handle_database_unavailable)
+    app.add_exception_handler(PoolTimeout, _handle_database_unavailable)
     app.add_exception_handler(Exception, _handle_unexpected_error)

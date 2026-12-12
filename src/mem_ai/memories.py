@@ -43,12 +43,12 @@ class Memory(BaseModel):
 
 
 @router.post(
-    "/addmemory",
+    "/memories",
     status_code=status.HTTP_201_CREATED,
     response_model=Memory,
     responses=error_responses(401, 403, 422),
 )
-def add_memory(
+def create_memory(
     memory: MemoryCreate,
     client: Client = Depends(require_scope("memory:write")),
 ) -> Memory:
