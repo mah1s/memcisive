@@ -65,10 +65,17 @@ class Worker:
         if not chunks:  # deleted (with its job) since it was claimed
             return "gone"
 
-        done = []
+        reusable = self.jobs.reusable_vectors(job, model)
+        vectors = []  # (chunk, vector) for every chunk, new or reused
+        done = []  # (chunk, Embedding) for the Bedrock calls made
         try:
             for chunk in chunks:
-                done.append((chunk, self.embedder.embed(chunk.content)))
+                if (reused := reusable.get(chunk.content)) is not None:
+                    vectors.append((chunk, reused))
+                    continue
+                embedding = self.embedder.embed(chunk.content)
+                done.append((chunk, embedding))
+                vectors.append((chunk, embedding.vector))
         except EmbeddingError as exc:
             usage = usage_of(model, done)
             match exc.kind:
@@ -84,12 +91,13 @@ class Worker:
                 case _:
                     return self._retry_or_fail(job, str(exc), usage)
 
-        if not self.jobs.complete(job, model, done):
+        if not self.jobs.complete(job, model, vectors, usage_of(model, done)):
             logger.info("Memory %s: lease lost, result discarded", job.memory_id)
             return "lost"
         logger.info(
-            "Embedded memory %s of %s: %d chunk(s), %d token(s)",
-            job.memory_id, job.client_id, len(done), sum(e.input_tokens for _, e in done),
+            "Embedded memory %s of %s: %d chunk(s), %d reused, %d token(s)",
+            job.memory_id, job.client_id, len(vectors), len(vectors) - len(done),
+            sum(e.input_tokens for _, e in done),
         )
         return "ready"
 

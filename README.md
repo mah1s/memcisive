@@ -33,6 +33,8 @@ memai runs as two separate, long-running services from the same installation:
 | `memai worker` | Embeds queued memories with Amazon Bedrock, then marks them `ready`. Stops cleanly on Ctrl+C / `SIGTERM`, finishing the memories in hand. | database, Bedrock API key |
 | `memai bedrock check` | Embeds one test sentence to check the Bedrock key, region and model access. | Bedrock API key |
 
+With Docker Compose, the worker can run as a service: see [Docker](#docker). Setting up the Bedrock key, the embedding queue and usage reports are in [Embeddings](#embeddings).
+
 Run both, as separate systemd services or containers. **The worker is never started by the API server**, so:
 
 - Without a running worker, new memories stay `"status": "pending"`: they are stored and can be listed, but they aren't embedded.
@@ -193,6 +195,42 @@ Every error response has the same shape:
 
 Authentication is checked before the request body, so unauthenticated callers get `401`, never `422`.
 
+## Embeddings
+
+`memai worker` turns each memory's text into vectors with **Amazon Titan Text Embeddings V2** on Amazon Bedrock (1024 dimensions), for search. Requests go to the region in `MEMAI_BEDROCK_REGION`, default `eu-north-1` (Stockholm), and memory text is processed only there.
+
+**Bedrock API key.**
+
+1. In the AWS console, open Amazon Bedrock in your region, make sure the account can use Titan Text Embeddings V2, and create an API key (Amazon Bedrock > API keys).
+2. Give it to workers as `MEMAI_BEDROCK_API_KEY`, or better, as a file via `MEMAI_BEDROCK_API_KEY_FILE`. API servers don't need it.
+3. Check it: `uv run memai bedrock check` embeds one test sentence and shows the region, model and response time.
+
+**Bedrock API keys expire.** Create the new key, update the secret, and restart the workers before the old one expires. If a key stops working, no memory is lost or marked failed. Workers log the error, pause, and retry each minute until the key is fixed; memories wait as `pending`.
+
+**Identical text is embedded once.** If a client stores text it has stored before, the worker reuses the existing vectors: no Bedrock call, no usage. This never happens across clients.
+
+| Command | Effect |
+|---|---|
+| `memai db status` | Also shows the queue: `queue  3 waiting (1 due now), 2 failed; oldest unclaimed 4 s`. Warns if memories have waited over 5 minutes, which usually means no worker is running. |
+| `memai reembed --failed` | Queue `failed` memories again, with fresh attempts (e.g. after a Bedrock problem). |
+| `memai reembed --other-model` | Queue memories embedded with a model other than `MEMAI_EMBEDDING_MODEL`, after changing it. They are `pending` until re-embedded, because search only compares vectors of the same model. |
+| `memai usage` | Bedrock requests and tokens per client, this month (UTC). Options: `--client ID`, `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--daily`. |
+
+`reembed` also takes `--client ID`. Usage is counted for every Bedrock call that succeeded, including calls for memories that later failed, since Bedrock bills those too. A deleted client's usage is deleted with it.
+
+## Docker
+
+The [Dockerfile](Dockerfile) builds an image that runs any memai command (`serve` by default), as a non-root user. It contains no `.env` or keys: pass settings as environment variables and secrets as `*_FILE` paths.
+
+The compose example includes a `worker` service. It starts only with its profile, because it needs a Bedrock key:
+
+```sh
+printf '%s' 'your-bedrock-api-key' > bedrock-api-key      # git-ignored; mounted as a Docker secret
+uv run memai db upgrade
+docker compose --profile worker up -d --build
+docker compose --profile worker up -d --scale worker=2   # more workers
+```
+
 ## Database
 
 memai uses PostgreSQL with the pgvector extension. Schema changes are versioned migrations in [src/mem_ai/migrations](src/mem_ai/migrations).
@@ -200,7 +238,7 @@ memai uses PostgreSQL with the pgvector extension. Schema changes are versioned 
 | Command | Effect |
 |---|---|
 | `memai db upgrade` | Apply pending migrations. Safe to run repeatedly; run it on deploy, before starting servers. |
-| `memai db status` | Show the database's current and latest schema revision, and the role memai connects as. |
+| `memai db status` | Show the database's current and latest schema revision, the role memai connects as, and the embedding queue (see [Embeddings](#embeddings)). |
 
 To add a migration (developers): `uv run alembic revision -m "describe the change"`, then write the SQL in the new file under `src/mem_ai/migrations/versions/`.
 
@@ -236,6 +274,6 @@ memai and `memai db upgrade` then connect as `memai`. Owning the database is all
 uv run pytest
 ```
 
-Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. As in production, tests connect as a normal role.
+Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. As in production, tests connect as a normal role. Tests never call Bedrock: they use a mock HTTP transport and a fake embedder, so no AWS account is needed.
 
 To use an existing database instead, set `MEMAI_TEST_DATABASE_URL` to a normal role that owns the database (the tests refuse a superuser). Optionally set `MEMAI_TEST_ADMIN_DATABASE_URL` to a superuser on the same database; tests that need one are skipped without it. **All tables are emptied during the run**, so never point these at real data.

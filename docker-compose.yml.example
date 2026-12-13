@@ -8,6 +8,13 @@
 # The memai role and database are created by docker/postgres-init/ on the first
 # start with an empty volume. To recreate them: docker compose down -v
 #
+# The worker service (embeds memories with Amazon Bedrock) runs only with its
+# profile, since it needs a Bedrock API key:
+#   echo -n 'your-bedrock-api-key' > bedrock-api-key   # git-ignored
+#   uv run memai db upgrade                             # the worker needs the latest schema
+#   docker compose --profile worker up -d --build
+# Without the profile, `docker compose up -d` starts PostgreSQL only.
+#
 # The credentials below are for local development only. In production, use a
 # managed secret for the passwords and pass the URL via MEMAI_DATABASE_URL(_FILE).
 services:
@@ -31,5 +38,29 @@ services:
       timeout: 3s
       retries: 10
 
+  worker:
+    # `memai worker`, built from this repository (Dockerfile). Runs separately from
+    # the API server; any number can run (docker compose up --scale worker=2).
+    profiles: ["worker"]
+    build: .
+    command: ["worker"]
+    environment:
+      MEMAI_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
+      MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
+      MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key
+      MEMAI_BEDROCK_REGION: eu-north-1
+      MEMAI_WORKER_CONCURRENCY: 4
+    secrets:
+      - bedrock_api_key
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    stop_grace_period: 60s  # SIGTERM lets the memories in hand finish
+
 volumes:
   postgres-data:
+
+secrets:
+  bedrock_api_key:
+    file: ./bedrock-api-key

@@ -1,0 +1,8 @@
+# Only what the image needs; never secrets or local state.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!src/
+**/__pycache__
+**/*.py[oc]

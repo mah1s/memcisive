@@ -400,3 +400,70 @@ def test_worker_command_rejects_bad_concurrency(monkeypatch, capsys):
     monkeypatch.setenv("MEMAI_WORKER_CONCURRENCY", "x")
     assert run(["worker"]) == 1
     assert "MEMAI_WORKER_CONCURRENCY" in capsys.readouterr().err
+
+
+# ---- reusing vectors ----------------------------------------------------------------
+
+
+def test_identical_text_reuses_the_clients_vectors(memories, worker, embedder, sql):
+    first = memories.create("alice", LONG_TEXT).memory
+    worker.run_once()
+    calls_before = len(embedder.calls)
+    usage_before = usage(sql, "alice")
+
+    second = memories.create("alice", LONG_TEXT).memory
+    assert worker.run_once() == ["ready"]
+
+    assert len(embedder.calls) == calls_before  # no Bedrock call
+    assert usage(sql, "alice") == usage_before  # nothing to bill
+    vectors = as_client(
+        sql, "alice",
+        "SELECT memory_id, chunk_index, embedding::text FROM memory_chunks ORDER BY chunk_index",
+    )
+    by_memory = {m: [v for mid, _, v in vectors if mid == m] for m in (first.id, second.id)}
+    assert by_memory[first.id] == by_memory[second.id]
+
+
+def test_vectors_are_never_reused_across_clients(memories, worker, embedder, sql):
+    memories.create("alice", "the same words")
+    worker.run_once()
+    memories.create("bob", "the same words")
+    worker.run_once()
+
+    assert embedder.calls == ["the same words", "the same words"]
+    assert usage(sql, "bob") == [("embed", "fake-titan-v2", 1, 3)]
+
+
+def test_vectors_of_another_model_are_not_reused(memories, worker, embedder, sql):
+    memories.create("alice", "tea")
+    worker.run_once()
+    embedder.model = "another-model"
+    memories.create("alice", "tea")
+    assert worker.run_once() == ["ready"]
+    assert embedder.calls == ["tea", "tea"]
+
+
+def test_different_text_is_not_reused(memories, worker, embedder):
+    memories.create("alice", "tea")
+    worker.run_once()
+    memories.create("alice", "coffee")
+    worker.run_once()
+    assert embedder.calls == ["tea", "coffee"]
+
+
+# ---- through the API ----------------------------------------------------------------
+
+
+def test_memory_added_through_the_api_becomes_ready(client, store, worker):
+    from conftest import add_memory, bearer, get_token
+
+    token = get_token(client, store.create("agent"))
+    created = add_memory(client, token, {"content": "the user prefers green tea"}).json()
+    assert created["status"] == "pending"
+
+    assert worker.run_once() == ["ready"]
+
+    fetched = client.get(f"/v1/memories/{created['id']}", headers=bearer(token)).json()
+    assert fetched["status"] == "ready"
+    listed = client.get("/v1/memories", headers=bearer(token)).json()["data"]
+    assert [m["status"] for m in listed] == ["ready"]

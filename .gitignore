@@ -15,6 +15,7 @@ wheels/
 # Local secrets
 .env
 *.pem
+bedrock-api-key
 
 # Old SQLite auth database (no longer used; safe to delete)
 auth.db

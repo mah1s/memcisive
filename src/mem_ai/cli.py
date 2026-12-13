@@ -13,9 +13,11 @@
     memai signing-key info        show the configured signing keys' ids
 
     memai db upgrade              apply database migrations
-    memai db status               show the schema revision and the connected role
+    memai db status               show the schema revision, role and embedding queue
 
     memai worker                  embed new memories with Bedrock (runs until stopped)
+    memai reembed --failed        queue failed memories again (or --other-model)
+    memai usage                   Bedrock usage per client (--client, --since, --daily)
     memai bedrock check           embed one sentence to test the Bedrock settings
 
 Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
@@ -25,6 +27,7 @@ valid until they expire, unless MEMAI_TOKEN_STRICT is on.
 
 import argparse
 import logging
+from datetime import UTC, date, datetime
 import signal
 import sys
 import threading
@@ -35,7 +38,9 @@ from psycopg_pool import PoolTimeout
 from mem_ai import db
 from mem_ai.auth import get_client_store
 from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
-from mem_ai.config import get_worker_concurrency
+from mem_ai.config import get_embedding_model, get_worker_concurrency
+from mem_ai.memories.jobs import JobAdmin
+from mem_ai.usage import usage_report
 from mem_ai.embeddings import EmbeddingError, check, get_embedder
 
 
@@ -91,6 +96,22 @@ def _build_parser() -> argparse.ArgumentParser:
         help="memories embedded at the same time (default: MEMAI_WORKER_CONCURRENCY or 4)",
     )
 
+    reembed = sub.add_parser("reembed", help="queue memories to be embedded again")
+    which = reembed.add_mutually_exclusive_group(required=True)
+    which.add_argument("--failed", action="store_true",
+                       help="memories whose embedding failed, with fresh attempts")
+    which.add_argument("--other-model", action="store_true",
+                       help="memories embedded with a model other than MEMAI_EMBEDDING_MODEL")
+    reembed.add_argument("--client", metavar="ID", help="only this client's memories")
+
+    usage = sub.add_parser("usage", help="show Bedrock usage per client")
+    usage.add_argument("--client", metavar="ID", help="only this client")
+    usage.add_argument("--since", type=_date, metavar="YYYY-MM-DD",
+                       help="first day, UTC (default: first day of this month)")
+    usage.add_argument("--until", type=_date, metavar="YYYY-MM-DD",
+                       help="last day, UTC (default: today)")
+    usage.add_argument("--daily", action="store_true", help="one line per day")
+
     bedrock = sub.add_parser("bedrock", help="check the Amazon Bedrock connection")
     bedrock_sub = bedrock.add_subparsers(dest="bedrock_command", required=True)
     bedrock_check = bedrock_sub.add_parser(
@@ -116,8 +137,88 @@ def _db_command(command: str) -> None:
         )
         if current != head:
             print("Run: memai db upgrade")
+        else:
+            _print_queue()
         if problem := db.role_problem(role):
             print(f"warning: {problem}")
+
+
+# A job nobody has picked up for this long suggests that no worker is running.
+_STALE_QUEUE_SECONDS = 300
+
+
+def _print_queue() -> None:
+    stats = JobAdmin(db.get_pool()).stats()
+    line = f"queue    {stats.waiting} waiting ({stats.due} due now), {stats.failed} failed"
+    if stats.oldest_unclaimed_seconds is not None:
+        line += f"; oldest unclaimed {_duration(stats.oldest_unclaimed_seconds)}"
+    print(line)
+    if (stats.oldest_unclaimed_seconds or 0) > _STALE_QUEUE_SECONDS:
+        print("warning: memories have waited over 5 minutes for embedding. "
+              "Is `memai worker` running?")
+    if stats.failed:
+        print("Failed memories can be queued again with: memai reembed --failed")
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 120:
+        return f"{seconds:.0f} s"
+    if seconds < 7200:
+        return f"{seconds / 60:.0f} min"
+    return f"{seconds / 3600:.1f} h"
+
+
+def _date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a date (YYYY-MM-DD): {value!r}") from None
+
+
+def _reembed(failed: bool, client_id: str | None) -> None:
+    if client_id is not None:
+        get_client_store().get(client_id)  # fail clearly if it doesn't exist
+    admin = JobAdmin(db.get_pool())
+    if failed:
+        n = admin.retry_failed(client_id)
+        what = "failed"
+    else:
+        model = get_embedding_model()
+        n = admin.queue_other_models(model, client_id)
+        what = f"embedded with a model other than {model}"
+    noun = "memory" if n == 1 else "memories"
+    print(f"Queued {n} {noun} ({what}) for embedding.")
+    if n:
+        print("`memai worker` will embed them; check progress with: memai db status")
+
+
+def _print_usage(client_id: str | None, since: date | None, until: date | None,
+                 daily: bool) -> None:
+    today = datetime.now(UTC).date()
+    until = until or today
+    since = since or until.replace(day=1)
+    rows = usage_report(since, until, client_id, daily)
+    print(f"Usage {since} to {until} (UTC)")
+    if not rows:
+        print("No usage in this period.")
+        return
+    header = ["client", *(["day"] if daily else []), "operation", "model",
+              "requests", "input tokens", "output tokens"]
+    table = [
+        [r.client_id, *([str(r.day)] if daily else []), r.operation, r.model,
+         f"{r.requests:,}", f"{r.input_tokens:,}", f"{r.output_tokens:,}"]
+        for r in rows
+    ]
+    blanks = [""] * (len(header) - 4)
+    table.append(["total", *blanks, f"{sum(r.requests for r in rows):,}",
+                  f"{sum(r.input_tokens for r in rows):,}", f"{sum(r.output_tokens for r in rows):,}"])
+    widths = [max(len(row[i]) for row in [header, *table]) for i in range(len(header))]
+    numeric = range(len(header) - 3, len(header))
+    for row in [header, *table]:
+        print("  ".join(
+            cell.rjust(widths[i]) if i in numeric else cell.ljust(widths[i])
+            for i, cell in enumerate(row)
+        ).rstrip())
 
 
 def _run_worker(concurrency: int | None) -> int:
@@ -213,6 +314,12 @@ def run(argv: list[str] | None = None) -> int:
                 return _bedrock_check(args.text)
             case "worker":
                 return _run_worker(args.concurrency)
+            case "reembed":
+                _reembed(args.failed, args.client)
+                return 0
+            case "usage":
+                _print_usage(args.client, args.since, args.until, args.daily)
+                return 0
         store = get_client_store()
         match args.command:
             case None | "serve":

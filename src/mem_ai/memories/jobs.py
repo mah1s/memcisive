@@ -24,6 +24,7 @@ from psycopg import Connection, errors
 from psycopg_pool import ConnectionPool
 
 from mem_ai.embeddings import Embedding
+from mem_ai.memories.store import EMBEDDING_JOBS_CHANNEL
 
 LEASE = timedelta(minutes=15)
 MAX_ATTEMPTS = 5
@@ -116,10 +117,37 @@ class EmbeddingJobs:
     # Each runs as the job's client in one transaction and also records the
     # usage of the Bedrock calls made, which were billed whatever the outcome.
 
+    def reusable_vectors(self, job: Job, model: str) -> dict[str, str]:
+        """Vectors from `model` that the client already has for identical text, by chunk text.
+
+        Looks only at the same client's other memories with the same content
+        (content_hash), so identical memories cost one Bedrock call, not one each.
+        Never crosses clients: that would reveal that another client stored the same text.
+        """
+        with self._as_client(job.client_id) as conn:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT ON (c.content) c.content, c.embedding::text
+                FROM memories m
+                JOIN memories other
+                  ON other.client_id = m.client_id AND other.content_hash = m.content_hash
+                 AND other.id <> m.id
+                JOIN memory_chunks c ON c.client_id = other.client_id AND c.memory_id = other.id
+                WHERE m.client_id = %s AND m.id = %s AND c.embedding_model = %s
+                """,
+                (job.client_id, job.memory_id, model),
+            ).fetchall()
+        return dict(rows)
+
     def complete(
-        self, job: Job, model: str, embeddings: Sequence[tuple[Chunk, Embedding]]
+        self,
+        job: Job,
+        model: str,
+        vectors: Sequence[tuple[Chunk, Sequence[float] | str]],
+        usage: Usage | None = None,
     ) -> bool:
-        """Store the vectors and mark the memory ready. False if the lease was lost."""
+        """Store the vectors (new or reused) and mark the memory ready. False if the lease
+        was lost. `usage` is what the new ones cost."""
 
         def write(conn: Connection) -> bool:
             if not self._take_job(conn, job):
@@ -128,8 +156,8 @@ class EmbeddingJobs:
                 "UPDATE memory_chunks SET embedding = %s::halfvec, embedding_model = %s "
                 "WHERE client_id = %s AND memory_id = %s AND chunk_index = %s",
                 [
-                    (_halfvec(e.vector), model, job.client_id, job.memory_id, chunk.index)
-                    for chunk, e in embeddings
+                    (_halfvec(vector), model, job.client_id, job.memory_id, chunk.index)
+                    for chunk, vector in vectors
                 ],
             )
             conn.execute(
@@ -139,7 +167,7 @@ class EmbeddingJobs:
             )
             return True
 
-        return self._finish(job, usage_of(model, embeddings), write)
+        return self._finish(job, usage, write)
 
     def retry_later(
         self, job: Job, error: str, delay: timedelta, usage: Usage | None = None,
@@ -195,6 +223,102 @@ class EmbeddingJobs:
         ).rowcount == 1
 
 
+# ---- administration (CLI) ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class QueueStats:
+    waiting: int  # not failed: due now or scheduled for a retry
+    due: int
+    failed: int
+    # Age of the oldest job no worker has picked up yet: large means no worker is running.
+    oldest_unclaimed_seconds: float | None
+
+
+class JobAdmin:
+    """Cross-client queue operations for `memai reembed` and `memai db status`.
+
+    Jobs have no row-level security, but memories and chunks do: changes to
+    those run once per client, acting as that client.
+    """
+
+    def __init__(self, pool: ConnectionPool) -> None:
+        self._jobs = EmbeddingJobs(pool)
+        self._pool = pool
+
+    def stats(self) -> QueueStats:
+        with self._pool.connection() as conn:
+            row = conn.execute(
+                """
+                SELECT count(*) FILTER (WHERE run_after < 'infinity'),
+                       count(*) FILTER (WHERE run_after <= now()),
+                       count(*) FILTER (WHERE run_after = 'infinity'),
+                       extract(epoch FROM now() - min(created_at)
+                               FILTER (WHERE run_after <= now() AND attempts = 0))
+                FROM embedding_jobs
+                """
+            ).fetchone()
+        return QueueStats(row[0], row[1], row[2], None if row[3] is None else float(row[3]))
+
+    def retry_failed(self, client_id: str | None = None) -> int:
+        """Queue failed memories again, with fresh attempts. Returns how many."""
+        total = 0
+        for cid in self._clients("SELECT DISTINCT client_id FROM embedding_jobs "
+                                 "WHERE run_after = 'infinity'", client_id):
+            with self._jobs._as_client(cid) as conn:
+                ids = [row[0] for row in conn.execute(
+                    "UPDATE embedding_jobs SET run_after = now(), attempts = 0, last_error = NULL "
+                    "WHERE client_id = %s AND run_after = 'infinity' RETURNING memory_id",
+                    (cid,),
+                )]
+                conn.execute(
+                    "UPDATE memories SET status = 'pending', updated_at = now() "
+                    "WHERE client_id = %s AND id = ANY(%s)",
+                    (cid, ids),
+                )
+                _notify(conn)
+            total += len(ids)
+        return total
+
+    def queue_other_models(self, model: str, client_id: str | None = None) -> int:
+        """Queue memories whose vectors came from a model other than `model`. Returns how many.
+
+        They go back to pending until re-embedded: vectors from different models
+        can't be compared, so search uses only the current model's.
+        """
+        total = 0
+        for cid in self._clients("SELECT id FROM clients", client_id):
+            with self._jobs._as_client(cid) as conn:
+                ids = [row[0] for row in conn.execute(
+                    """
+                    INSERT INTO embedding_jobs (memory_id, client_id)
+                    SELECT DISTINCT memory_id, client_id FROM memory_chunks
+                    WHERE client_id = %s AND embedding_model <> %s
+                    ON CONFLICT (memory_id) DO NOTHING
+                    RETURNING memory_id
+                    """,
+                    (cid, model),
+                )]
+                if ids:
+                    conn.execute(
+                        "UPDATE memories SET status = 'pending', updated_at = now() "
+                        "WHERE client_id = %s AND id = ANY(%s)",
+                        (cid, ids),
+                    )
+                    _notify(conn)
+            total += len(ids)
+        return total
+
+    def _clients(self, query: str, client_id: str | None) -> list[str]:
+        with self._pool.connection() as conn:
+            ids = [row[0] for row in conn.execute(query)]
+        return [cid for cid in sorted(ids) if client_id in (None, cid)]
+
+
+def _notify(conn: Connection) -> None:
+    conn.execute("SELECT pg_notify(%s, '')", (EMBEDDING_JOBS_CHANNEL,))
+
+
 def _record_usage(conn: Connection, client_id: str, operation: str, usage: Usage) -> None:
     conn.execute(
         """
@@ -212,7 +336,9 @@ def usage_of(model: str, embeddings: Sequence[tuple[Chunk, Embedding]]) -> Usage
     return Usage(model, len(embeddings), sum(e.input_tokens for _, e in embeddings))
 
 
-def _halfvec(vector: Sequence[float]) -> str:
+def _halfvec(vector: Sequence[float] | str) -> str:
+    if isinstance(vector, str):  # already pgvector text, e.g. a reused vector
+        return vector
     return "[" + ",".join(repr(float(v)) for v in vector) + "]"
 
 
