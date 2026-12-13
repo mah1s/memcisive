@@ -26,6 +26,9 @@ from mem_ai.memories.models import Memory
 
 _COLUMNS = "id, client_id, content, metadata, status, created_at"
 
+# NOTIFY channel that tells `memai worker` new embedding jobs are waiting.
+EMBEDDING_JOBS_CHANNEL = "memai_embedding_jobs"
+
 
 class IdempotencyConflict(Exception):
     """The idempotency key was already used for a different memory."""
@@ -135,6 +138,13 @@ class MemoryStore:
                 "VALUES (%s, %s, %s, %s)",
                 [(memory.id, i, client_id, chunk) for i, chunk in enumerate(chunks)],
             )
+            # Queue the chunks for embedding and wake a waiting worker. Both take
+            # effect only if this transaction commits.
+            conn.execute(
+                "INSERT INTO embedding_jobs (memory_id, client_id) VALUES (%s, %s)",
+                (memory.id, client_id),
+            )
+            conn.execute("SELECT pg_notify(%s, '')", (EMBEDDING_JOBS_CHANNEL,))
         return CreateResult(memory, created=True)
 
     def delete(self, client_id: str, memory_id: UUID) -> bool:

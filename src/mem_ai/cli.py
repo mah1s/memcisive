@@ -15,6 +15,8 @@
     memai db upgrade              apply database migrations
     memai db status               show the schema revision and the connected role
 
+    memai bedrock check           embed one sentence to test the Bedrock settings
+
 Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
 changes apply to new token requests immediately. Already-issued tokens stay
 valid until they expire, unless MEMAI_TOKEN_STRICT is on.
@@ -29,6 +31,7 @@ from psycopg_pool import PoolTimeout
 from mem_ai import db
 from mem_ai.auth import get_client_store
 from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
+from mem_ai.embeddings import EmbeddingError, check, get_embedder
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -77,6 +80,13 @@ def _build_parser() -> argparse.ArgumentParser:
     database_sub.add_parser("upgrade", help="apply all pending migrations")
     database_sub.add_parser("status", help="show the schema revision and the connected role")
 
+    bedrock = sub.add_parser("bedrock", help="check the Amazon Bedrock connection")
+    bedrock_sub = bedrock.add_subparsers(dest="bedrock_command", required=True)
+    bedrock_check = bedrock_sub.add_parser(
+        "check", help="embed one sentence to test the API key, region and model access"
+    )
+    bedrock_check.add_argument("--text", default=_CHECK_TEXT, help="text to embed")
+
     return parser
 
 
@@ -97,6 +107,31 @@ def _db_command(command: str) -> None:
             print("Run: memai db upgrade")
         if problem := db.role_problem(role):
             print(f"warning: {problem}")
+
+
+_CHECK_TEXT = "memai connection check: the user prefers green tea."
+
+
+def _bedrock_check(text: str) -> int:
+    with get_embedder() as embedder:
+        print(f"region   {embedder.region}")
+        print(f"model    {embedder.model}")
+        try:
+            embedding, seconds = check(embedder, text)
+        except EmbeddingError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            if exc.kind == "configuration":
+                print(
+                    "Check MEMAI_BEDROCK_API_KEY (not expired), MEMAI_BEDROCK_REGION, and that "
+                    "the key's account has access to this model in this region.",
+                    file=sys.stderr,
+                )
+            return 1
+    print(f"vector   {len(embedding.vector)} dimensions")
+    print(f"tokens   {embedding.input_tokens}")
+    print(f"time     {seconds:.2f} s")
+    print("Bedrock is reachable and can embed text.")
+    return 0
 
 
 def _yes_no(value: bool) -> str:
@@ -138,6 +173,8 @@ def run(argv: list[str] | None = None) -> int:
             case "db":
                 _db_command(args.db_command)
                 return 0
+            case "bedrock":  # needs no database
+                return _bedrock_check(args.text)
         store = get_client_store()
         match args.command:
             case None | "serve":

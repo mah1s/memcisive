@@ -47,6 +47,10 @@ _MEMAI_VARS = (
     "MEMAI_SIGNING_KEY_FILE",
     "MEMAI_PREVIOUS_SIGNING_KEYS",
     "MEMAI_PREVIOUS_SIGNING_KEYS_FILE",
+    "MEMAI_BEDROCK_API_KEY",
+    "MEMAI_BEDROCK_API_KEY_FILE",
+    "MEMAI_BEDROCK_REGION",
+    "MEMAI_EMBEDDING_MODEL",
 )
 
 
@@ -176,6 +180,9 @@ def empty_database(migrated_database, admin_database_url, monkeypatch):
     with psycopg.connect(admin_database_url, autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
         conn.execute(f'CREATE DATABASE {name} OWNER "{role}"')
+    # As at setup: a superuser installs pgvector, which memai's role can't.
+    with psycopg.connect(replace_url(admin_database_url, dbname=name), autocommit=True) as conn:
+        conn.execute("CREATE EXTENSION vector")
     url = replace_url(migrated_database, dbname=name)
     monkeypatch.setenv("MEMAI_DATABASE_URL", url)
     yield url
