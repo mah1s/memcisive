@@ -1,7 +1,7 @@
 """Create memories and memory_chunks tables, isolated per client by row-level security.
 
 Memories are immutable (no editing): a change is a delete plus a new memory, so
-chunks (and, from 0003, embeddings) never go stale. Deletes are permanent.
+chunks (and, later, embeddings) never go stale. Deletes are permanent.
 
 Row-level security (RLS): every row is visible only while the transaction has
 set memai.client_id to the row's client, with
@@ -55,7 +55,7 @@ def upgrade() -> None:
                              CHECK (char_length(content) BETWEEN 1 AND 100000),
             metadata         jsonb NOT NULL DEFAULT '{}'
                              CHECK (jsonb_typeof(metadata) = 'object'),
-            -- SHA-256 of the UTF-8 content. Lets the embedding pipeline (0003) reuse
+            -- SHA-256 of the UTF-8 content. Lets the embedding pipeline (Phase 3) reuse
             -- vectors for identical text. Computed by MemoryStore: Postgres can't
             -- generate it, since text-to-bytes functions aren't immutable.
             content_hash     bytea NOT NULL CHECK (length(content_hash) = 32),

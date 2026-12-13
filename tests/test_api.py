@@ -133,9 +133,15 @@ def test_openapi_documents_versioned_paths_and_models(client):
     spec = client.get("/openapi.json").json()
     assert set(spec["paths"]) == {
         "/health", "/ready", "/.well-known/jwks.json", "/v1/auth/token", "/v1/memories",
+        "/v1/memories/{memory_id}",
     }
+    assert set(spec["paths"]["/v1/memories"]) == {"get", "post"}
+    assert set(spec["paths"]["/v1/memories/{memory_id}"]) == {"get", "delete"}
     schemas = spec["components"]["schemas"]
-    for name in ("ErrorResponse", "MemoryCreate", "Memory", "TokenRequest", "TokenResponse", "JWKS"):
+    for name in (
+        "ErrorResponse", "MemoryCreate", "Memory", "MemoryList",
+        "TokenRequest", "TokenResponse", "JWKS",
+    ):
         assert name in schemas
 
     add_memory_op = spec["paths"]["/v1/memories"]["post"]

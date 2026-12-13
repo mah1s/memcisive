@@ -7,6 +7,7 @@
     memai revoke-old-keys ID      revoke all but the newest key
     memai disable-client ID       reject the client's keys
     memai enable-client ID        accept them again
+    memai delete-client ID --yes  delete a client, its keys and all its memories
 
     memai signing-key generate    print a new token-signing private key (PEM)
     memai signing-key info        show the configured signing keys' ids
@@ -54,6 +55,14 @@ def _build_parser() -> argparse.ArgumentParser:
         ("enable-client", "accept a client's keys again"),
     ]:
         sub.add_parser(name, help=help_text).add_argument("client_id")
+
+    delete = sub.add_parser(
+        "delete-client", help="permanently delete a client, its keys and all its memories"
+    )
+    delete.add_argument("client_id")
+    delete.add_argument(
+        "--yes", action="store_true", help="confirm; required, since this can't be undone"
+    )
 
     signing = sub.add_parser("signing-key", help="manage token-signing keys")
     signing_sub = signing.add_subparsers(dest="signing_command", required=True)
@@ -170,6 +179,22 @@ def run(argv: list[str] | None = None) -> int:
             case "enable-client":
                 store.set_active(args.client_id, True)
                 print(f"Enabled {args.client_id!r}.")
+            case "delete-client":
+                store.get(args.client_id)  # fail clearly if it doesn't exist
+                if not args.yes:
+                    print(
+                        f"error: this permanently deletes {args.client_id!r}, its keys and all "
+                        "its memories. Run again with --yes to confirm.",
+                        file=sys.stderr,
+                    )
+                    return 1
+                n = store.delete(args.client_id)
+                noun = "memory" if n == 1 else "memories"
+                print(f"Deleted {args.client_id!r}, its keys and {n} {noun}.")
+                print(
+                    "Access tokens already issued to it stay valid until they expire, "
+                    "but can no longer read or add memories. The id can't be reused."
+                )
     except (psycopg.OperationalError, PoolTimeout) as exc:
         print(f"error: cannot reach the database: {exc}", file=sys.stderr)
         return 1

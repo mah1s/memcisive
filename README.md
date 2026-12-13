@@ -79,6 +79,7 @@ Each client (agent, script, service) gets its own key. The database stores only 
 | `memai rotate-key ID` | Add a new key; the old one keeps working so the client can switch over. |
 | `memai revoke-old-keys ID` | Revoke all but the newest key. Revoked keys stay in the database as an audit trail. |
 | `memai disable-client ID` / `enable-client ID` | Revoke or restore a client without affecting others. |
+| `memai delete-client ID --yes` | **Permanently** delete a client, its keys and all its memories (e.g. for a data-removal request). Its unexpired tokens find no memories and can't add any; in strict mode they're rejected outright. The id **can never be reused**: in stateless mode, the old tokens would otherwise work for a new client with that id. |
 
 ## Signing keys
 
@@ -108,9 +109,37 @@ API endpoints are versioned under `/v1`. `/health`, `/ready` and `/.well-known/j
 | GET | `/ready` | none | Readiness: the database is reachable. `503` otherwise. Point load balancers here. |
 | GET | `/.well-known/jwks.json` | none | memai's public signing keys |
 | POST | `/v1/auth/token` | API key | Exchange an API key for an access token. Body (optional): `{"scope": "…"}` |
-| POST | `/v1/memories` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201` with the stored memory. Content is English, 1–100,000 characters, and cannot be edited later; metadata is a JSON object of at most 16 KB and 8 levels. |
+| POST | `/v1/memories` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201`, the memory and a `Location` header. Optional `Idempotency-Key` header for safe retries. |
+| GET | `/v1/memories` | access token, `memory:read` | List the client's memories, newest first: `{"data": […], "next_cursor": "…"}`. Query: `limit` (1–100, default 20), `cursor`, `metadata`. |
+| GET | `/v1/memories/{id}` | access token, `memory:read` | Get one memory. |
+| DELETE | `/v1/memories/{id}` | access token, `memory:write` | Delete a memory **permanently**. Returns `204`. |
 
-Request bodies reject unknown fields. `content` is required (1–100,000 characters); `metadata` is an optional JSON object. The full schema is at `/docs` in development.
+Clients only ever see their own memories: another client's memory returns `404`, exactly like one that doesn't exist.
+
+**Memories** are English text, 1–100,000 characters, and **can't be edited**: to change one, delete it and add a new one. `metadata` is an optional JSON object of at most 16 KB and 8 levels of nesting. Request bodies reject unknown fields. The full schema is at `/docs` in development.
+
+**Retries without duplicates (`Idempotency-Key`).** If a create request times out, the client can't tell whether the memory was stored. Send a unique value (e.g. a UUID) per memory in an `Idempotency-Key` header, and the **same** value when retrying:
+
+```sh
+curl -X POST localhost:8282/v1/memories -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Idempotency-Key: 6f1c2e0a-…" -H 'Content-Type: application/json' -d '{"content":"…"}'
+```
+
+| Request | Response |
+|---|---|
+| First request with a key | `201`: the memory is stored. |
+| Same key, same body (a retry) | `200` with the **original** memory; nothing new is stored. Also when the retries arrive at the same time. |
+| Same key, different body | `409 idempotency_conflict`: use a new key for each new memory. |
+| No header | `201`: every request stores a new memory. |
+
+Keys are 1–255 visible ASCII characters (no spaces), scoped to the client, and kept as long as the memory exists.
+
+**Listing.** Pass each response's `next_cursor` as `cursor` to get the next page, until it is `null`. Pages stay consistent while memories are being added. `metadata` filters by JSON containment, URL-encoded: `metadata={"source":"chat"}` matches memories whose metadata includes `"source": "chat"`, whatever else they contain.
+
+```sh
+curl -G localhost:8282/v1/memories -H "Authorization: Bearer $ACCESS_TOKEN" \
+  --data-urlencode 'metadata={"source":"chat"}' --data-urlencode 'limit=50'
+```
 
 ### Errors
 
@@ -126,11 +155,12 @@ Every error response has the same shape:
 |---|---|---|
 | 400 | `invalid_scope` | Token request asks for scopes the key doesn't have. `details.unavailable_scopes` lists them. |
 | 401 | `invalid_client` | Missing, wrong, revoked or disabled API key at `/v1/auth/token` |
-| 401 | `invalid_token` | Missing, invalid, expired or revoked access token, or an API key sent to an API endpoint |
+| 401 | `invalid_token` | Missing, invalid, expired or revoked access token, an API key sent to an API endpoint, or a token of a deleted client adding a memory |
 | 403 | `insufficient_scope` | Valid token without the needed scope. `details.required_scope` names it. |
-| 404 | `not_found` | Unknown path |
+| 404 | `not_found` | Unknown path, or no memory with this id (also for another client's memory) |
 | 405 | `method_not_allowed` | Wrong HTTP method |
-| 422 | `invalid_request` | Malformed JSON or invalid body. `details` lists each problem's location and message. |
+| 409 | `idempotency_conflict` | `Idempotency-Key` already used for a different memory |
+| 422 | `invalid_request` | Malformed JSON, invalid body, query parameter or header. `details` lists each problem's location and message. |
 | 500 | `server_error` | Unexpected server error (details are logged, not returned) |
 | 503 | `service_unavailable` | Database unreachable. Includes `Retry-After`. |
 

@@ -1,5 +1,6 @@
 """PostgreSQL storage: migrations, key storage, concurrency and outages."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
@@ -130,7 +131,35 @@ def test_deleting_a_client_deletes_its_keys(store, migrated_database):
         assert conn.execute("SELECT count(*) FROM api_keys").fetchone()[0] == 0
 
 
+def test_deleted_client_ids_are_never_reused(store, migrated_database):
+    store.create("agent")
+    store.delete("agent")
+    with pytest.raises(ValueError, match="can't be reused"):
+        store.create("agent")
+    assert store.all() == []
+    with psycopg.connect(migrated_database) as conn:
+        assert conn.execute("SELECT id FROM deleted_clients").fetchall() == [("agent",)]
+    store.create("agent-2")  # other ids are unaffected
+
+
 # ---- concurrency (several servers / CLI runs at once) ---------------------------------
+
+
+def test_create_during_a_delete_of_the_same_id_is_refused(store, migrated_database):
+    """A create that races a delete waits for it, then sees the id is retired."""
+    store.create("agent")
+    with psycopg.connect(migrated_database) as deleting:
+        # A delete in progress: same statements as ClientStore.delete, not yet committed.
+        deleting.execute("INSERT INTO deleted_clients (id) VALUES ('agent')")
+        deleting.execute("DELETE FROM clients WHERE id = 'agent'")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            creating = pool.submit(store.create, "agent")  # blocks on the uncommitted delete
+            time.sleep(0.5)
+            assert not creating.done()
+            deleting.commit()
+            with pytest.raises(ValueError, match="can't be reused"):
+                creating.result(timeout=10)
+    assert store.all() == []
 
 
 def test_parallel_creates_all_succeed(store):

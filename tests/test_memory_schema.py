@@ -249,11 +249,13 @@ def test_metadata_containment_filter(conn):
 
 def test_upgrade_from_0001_keeps_clients(empty_database, store):
     command.upgrade(db._alembic_config(), "0001")
-    store.create("existing")
+    # A client created by the 0001-era code (today's create() needs later tables).
+    with psycopg.connect(empty_database) as conn:
+        conn.execute("INSERT INTO clients (id, scopes) VALUES ('existing', '{memory:read}')")
     db.upgrade()
     assert db.current_revision() == db.head_revision()
     assert [c.id for c in store.all()] == ["existing"]
 
-    command.downgrade(db._alembic_config(), "0001")  # 0002 can be rolled back
+    command.downgrade(db._alembic_config(), "0001")  # later migrations can be rolled back
     assert [c.id for c in store.all()] == ["existing"]
     db.upgrade()

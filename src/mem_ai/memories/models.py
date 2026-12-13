@@ -10,6 +10,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 MAX_CONTENT_LENGTH = 100_000  # characters; also enforced by the database
 MAX_METADATA_BYTES = 16_384  # as compact JSON
 MAX_METADATA_DEPTH = 8  # nesting levels of objects/arrays
+MAX_IDEMPOTENCY_KEY_LENGTH = 255  # also enforced by the database
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 100
 
 
 def _depth(value: Any) -> int:
@@ -51,14 +54,19 @@ class MemoryCreate(BaseModel):
     @field_validator("metadata")
     @classmethod
     def _limit_size(cls, value: dict[str, Any]) -> dict[str, Any]:
-        encoded = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
-        if len(encoded.encode()) > MAX_METADATA_BYTES:
-            raise ValueError(f"metadata must be at most {MAX_METADATA_BYTES} bytes as JSON")
-        if _depth(value) > MAX_METADATA_DEPTH:
-            raise ValueError(f"metadata must be at most {MAX_METADATA_DEPTH} levels deep")
-        if "\\u0000" in encoded:  # jsonb can't store NUL characters either
-            raise ValueError("metadata must not contain NUL characters")
-        return value
+        return validate_metadata(value)
+
+
+def validate_metadata(value: dict[str, Any]) -> dict[str, Any]:
+    """Check stored metadata and metadata filters against the same limits."""
+    encoded = json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    if len(encoded.encode()) > MAX_METADATA_BYTES:
+        raise ValueError(f"metadata must be at most {MAX_METADATA_BYTES} bytes as JSON")
+    if _depth(value) > MAX_METADATA_DEPTH:
+        raise ValueError(f"metadata must be at most {MAX_METADATA_DEPTH} levels deep")
+    if "\\u0000" in encoded:  # jsonb can't store NUL characters either
+        raise ValueError("metadata must not contain NUL characters")
+    return value
 
 
 MemoryStatus = Literal["pending", "ready", "failed"]
@@ -74,3 +82,10 @@ class Memory(BaseModel):
         "semantic search, then ready (or failed)."
     )
     created_at: datetime
+
+
+class MemoryList(BaseModel):
+    data: list[Memory] = Field(description="This page's memories, newest first.")
+    next_cursor: str | None = Field(
+        description="Pass as `cursor` to get the next page; null on the last page."
+    )
