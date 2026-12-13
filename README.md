@@ -18,6 +18,8 @@ The server listens on `http://127.0.0.1:8282`. It refuses to start unless the da
 
 Several memai servers can run against the same database: clients, keys and revocations are shared immediately.
 
+Each client's memories are private to it. memai limits every query to the calling client, and PostgreSQL row-level security enforces the same rule inside the database, as a second line of defence.
+
 ## Configuration (`.env`)
 
 | Variable | Description |

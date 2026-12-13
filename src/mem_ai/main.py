@@ -3,8 +3,11 @@
     GET  /health                   liveness: the process is up      (public, unversioned)
     GET  /ready                    readiness: the database is usable (public, unversioned)
     GET  /.well-known/jwks.json    public signing keys              (public, unversioned)
-    POST /v1/auth/token            API key -> access token
-    POST /v1/memories              add a memory                     (access token)
+    POST   /v1/auth/token          API key -> access token
+    POST   /v1/memories            add a memory                     (access token)
+    GET    /v1/memories            list memories                    (access token)
+    GET    /v1/memories/{id}       get a memory                     (access token)
+    DELETE /v1/memories/{id}       delete a memory                  (access token)
 
 Versioned endpoints live under /v1, so the API can change in a /v2 without
 breaking existing clients. /health, /ready and /.well-known stay at fixed paths.
