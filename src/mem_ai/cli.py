@@ -15,6 +15,7 @@
     memai db upgrade              apply database migrations
     memai db status               show the schema revision and the connected role
 
+    memai worker                  embed new memories with Bedrock (runs until stopped)
     memai bedrock check           embed one sentence to test the Bedrock settings
 
 Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
@@ -23,7 +24,10 @@ valid until they expire, unless MEMAI_TOKEN_STRICT is on.
 """
 
 import argparse
+import logging
+import signal
 import sys
+import threading
 
 import psycopg
 from psycopg_pool import PoolTimeout
@@ -31,6 +35,7 @@ from psycopg_pool import PoolTimeout
 from mem_ai import db
 from mem_ai.auth import get_client_store
 from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
+from mem_ai.config import get_worker_concurrency
 from mem_ai.embeddings import EmbeddingError, check, get_embedder
 
 
@@ -80,6 +85,12 @@ def _build_parser() -> argparse.ArgumentParser:
     database_sub.add_parser("upgrade", help="apply all pending migrations")
     database_sub.add_parser("status", help="show the schema revision and the connected role")
 
+    worker = sub.add_parser("worker", help="embed new memories with Bedrock (runs until stopped)")
+    worker.add_argument(
+        "--concurrency", type=int, default=None,
+        help="memories embedded at the same time (default: MEMAI_WORKER_CONCURRENCY or 4)",
+    )
+
     bedrock = sub.add_parser("bedrock", help="check the Amazon Bedrock connection")
     bedrock_sub = bedrock.add_subparsers(dest="bedrock_command", required=True)
     bedrock_check = bedrock_sub.add_parser(
@@ -109,13 +120,38 @@ def _db_command(command: str) -> None:
             print(f"warning: {problem}")
 
 
+def _run_worker(concurrency: int | None) -> int:
+    from mem_ai.worker import Worker, check_startup, get_embedding_jobs
+
+    if concurrency is None:
+        concurrency = get_worker_concurrency()
+    if not 1 <= concurrency <= 32:
+        raise ValueError(f"--concurrency must be between 1 and 32; got {concurrency}.")
+    embedder = get_embedder()  # Bedrock settings first: no need to wait for the database
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    logging.getLogger("httpx2").setLevel(logging.WARNING)  # not one line per Bedrock call
+    stop = threading.Event()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, lambda *_: stop.set())
+    with embedder:
+        check_startup()
+        print(
+            f"memai worker: {embedder.model} in {embedder.region}, concurrency {concurrency}. "
+            "Ctrl+C to stop.",
+            flush=True,
+        )
+        Worker(get_embedding_jobs(), embedder, concurrency).run(stop)
+    print("memai worker stopped.")
+    return 0
+
+
 _CHECK_TEXT = "memai connection check: the user prefers green tea."
 
 
 def _bedrock_check(text: str) -> int:
     with get_embedder() as embedder:
         print(f"region   {embedder.region}")
-        print(f"model    {embedder.model}")
+        print(f"model    {embedder.model}", flush=True)  # before any error on stderr
         try:
             embedding, seconds = check(embedder, text)
         except EmbeddingError as exc:
@@ -175,6 +211,8 @@ def run(argv: list[str] | None = None) -> int:
                 return 0
             case "bedrock":  # needs no database
                 return _bedrock_check(args.text)
+            case "worker":
+                return _run_worker(args.concurrency)
         store = get_client_store()
         match args.command:
             case None | "serve":

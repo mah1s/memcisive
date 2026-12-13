@@ -11,14 +11,35 @@ docker compose up -d                                  # PostgreSQL (with pgvecto
 uv run memai db upgrade                               # create / update the database tables
 uv run memai signing-key generate > signing-key.pem   # token-signing key (git-ignored)
 uv run memai create-client my-agent                   # prints the agent's API key once
-uv run memai                                          # start the server
+uv run memai                                          # start the API server
+uv run memai worker                                   # in a second terminal: embed new memories
 ```
 
 The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated, the signing key is valid, and at least one client is active. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser (see [Database roles](#database-roles)).
 
+The worker needs a Bedrock API key in `MEMAI_BEDROCK_API_KEY` (see [Running memai](#running-memai)). Check it with `uv run memai bedrock check`.
+
 Several memai servers can run against the same database: clients, keys and revocations are shared immediately.
 
 Each client's memories are private to it. memai limits every query to the calling client, and PostgreSQL row-level security enforces the same rule inside the database, as a second line of defence.
+
+## Running memai
+
+memai runs as two separate, long-running services from the same installation:
+
+| Command | What it does | Needs |
+|---|---|---|
+| `memai serve` (or `memai`) | The HTTP API: stores memories and queues them for embedding. | database, signing key |
+| `memai worker` | Embeds queued memories with Amazon Bedrock, then marks them `ready`. Stops cleanly on Ctrl+C / `SIGTERM`, finishing the memories in hand. | database, Bedrock API key |
+| `memai bedrock check` | Embeds one test sentence to check the Bedrock key, region and model access. | Bedrock API key |
+
+Run both, as separate systemd services or containers. **The worker is never started by the API server**, so:
+
+- Without a running worker, new memories stay `"status": "pending"`: they are stored and can be listed, but they aren't embedded.
+- The API server doesn't need the Bedrock key; only workers do.
+- Each scales on its own. Any number of workers can run, on any machines; each memory is embedded by exactly one. `MEMAI_WORKER_CONCURRENCY` (default `4`) sets how many memories one worker embeds at the same time.
+
+The worker retries temporary Bedrock problems (throttling, outages) for about 40 minutes before marking a memory `failed`, and marks it `failed` at once if Bedrock rejects the text. If Bedrock refuses the API key or model access, no memory is marked failed: the worker logs the error and pauses for a minute, then tries again.
 
 ## Configuration (`.env`)
 
@@ -32,6 +53,10 @@ Each client's memories are private to it. memai limits every query to the callin
 | `MEMAI_TOKEN_TTL` | Access token lifetime in seconds, 60–86400. Default `900` (15 minutes). |
 | `MEMAI_TOKEN_STRICT` | `true` to reject tokens of disabled clients or revoked keys immediately. Default `false`. |
 | `MEMAI_TOKEN_ISSUER` / `MEMAI_TOKEN_AUDIENCE` | Token `iss` / `aud` claims. Default `memai` / `memai-api`. Must match on every server. |
+| `MEMAI_BEDROCK_API_KEY` / `MEMAI_BEDROCK_API_KEY_FILE` | **Required by `memai worker`.** Amazon Bedrock API key (AWS console: Amazon Bedrock > API keys), or a path to a file containing it. Keys expire: rotate them before they do. |
+| `MEMAI_BEDROCK_REGION` | AWS region whose Bedrock memai calls; memory text is processed there. Default `eu-north-1` (Stockholm). |
+| `MEMAI_EMBEDDING_MODEL` | Embedding model. Default `amazon.titan-embed-text-v2:0` (Amazon Titan Text Embeddings V2, the only supported family). |
+| `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
 
 Real environment variables take precedence over `.env`.
 
@@ -118,7 +143,7 @@ API endpoints are versioned under `/v1`. `/health`, `/ready` and `/.well-known/j
 
 Clients only ever see their own memories: another client's memory returns `404`, exactly like one that doesn't exist.
 
-**Memories** are English text, 1–100,000 characters, and **can't be edited**: to change one, delete it and add a new one. `metadata` is an optional JSON object of at most 16 KB and 8 levels of nesting. Request bodies reject unknown fields. The full schema is at `/docs` in development.
+**Memories** are English text, 1–100,000 characters, and **can't be edited**: to change one, delete it and add a new one. A new memory's `status` is `pending` until a worker has embedded it (usually within seconds), then `ready`; `failed` if it couldn't be embedded. `metadata` is an optional JSON object of at most 16 KB and 8 levels of nesting. Request bodies reject unknown fields. The full schema is at `/docs` in development.
 
 **Retries without duplicates (`Idempotency-Key`).** If a create request times out, the client can't tell whether the memory was stored. Send a unique value (e.g. a UUID) per memory in an `Idempotency-Key` header, and the **same** value when retrying:
 

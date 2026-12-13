@@ -98,6 +98,23 @@ def get_embedding_model() -> str:
     return model
 
 
+DEFAULT_WORKER_CONCURRENCY = 4
+
+
+def get_worker_concurrency() -> int:
+    """How many memories one `memai worker` process embeds at the same time."""
+    raw = os.getenv("MEMAI_WORKER_CONCURRENCY", "").strip()
+    if not raw:
+        return DEFAULT_WORKER_CONCURRENCY
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"MEMAI_WORKER_CONCURRENCY must be a whole number; got {raw!r}.") from None
+    if not 1 <= value <= 32:
+        raise RuntimeError(f"MEMAI_WORKER_CONCURRENCY must be between 1 and 32; got {value}.")
+    return value
+
+
 # ---- access tokens -----------------------------------------------------------
 
 DEFAULT_TOKEN_TTL = 900  # 15 minutes

@@ -1,4 +1,6 @@
-"""MemoryStore: the only code that reads or writes memories.
+"""MemoryStore: reads and writes memories for the API.
+
+(The embedding worker's writes, vectors and status, are in jobs.py.)
 
 Every method takes the client it acts for and runs in one transaction that
 first sets memai.client_id, so PostgreSQL's row-level security (migration
