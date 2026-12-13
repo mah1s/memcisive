@@ -82,9 +82,13 @@ def test_delete_client_needs_confirmation_and_removes_everything(capsys):
     assert [c.id for c in get_client_store().all()] == ["other"]
 
 
-def test_serve_without_clients_is_an_error(capsys):
-    assert run([]) == 1
-    assert "No active clients" in capsys.readouterr().err
+def test_serve_starts_without_clients(monkeypatch, caplog):
+    started = []
+    monkeypatch.setattr("mem_ai.main.uvicorn.run", lambda app, **kw: started.append(kw))
+    with caplog.at_level("WARNING", logger="mem_ai.main"):
+        assert run([]) == 0
+    assert started == [{"host": "127.0.0.1", "port": 8282, "log_level": "info"}]
+    assert "No active clients yet" in caplog.text
 
 
 def test_signing_key_generate_prints_usable_pem(capsys, monkeypatch):

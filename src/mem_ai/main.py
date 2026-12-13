@@ -109,7 +109,8 @@ app = create_app()
 
 
 def check_startup() -> None:
-    """Fail closed: raise unless the database is ready and tokens can be issued."""
+    """Fail closed: raise unless the database is ready and tokens can be signed.
+    Having no active client yet is only a warning."""
     get_keyring()  # signing key present and valid
     get_token_ttl()
     token_strict_mode()
@@ -117,7 +118,12 @@ def check_startup() -> None:
     db.check_role()  # row-level security applies to the role memai connects as
     check_query_embedding()  # Bedrock settings for embedding search queries
     if not any(c.active for c in get_client_store().all()):
-        raise RuntimeError("No active clients. Create one with: memai create-client <client-id>")
+        # Not fatal: the server is usable as soon as a client is created, without a
+        # restart (e.g. `docker compose run --rm api create-client ID` after first start).
+        logger.warning(
+            "No active clients yet: every token request will fail until one is created "
+            "with: memai create-client <client-id>"
+        )
 
 
 def serve(host: str = "127.0.0.1", port: int = 8282) -> None:

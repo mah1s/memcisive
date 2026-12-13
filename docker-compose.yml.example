@@ -1,4 +1,7 @@
-# Local development services. Copy to docker-compose.yml, then: docker compose up -d
+# Local services. Copy to docker-compose.yml (git-ignored), then:
+#
+#   docker compose up -d                       PostgreSQL only, for running memai with uv
+#   docker compose --profile app up -d --build PostgreSQL, migrations, API server and worker
 #
 # Two database roles:
 #   postgres  superuser, for administration only (psql, backups). memai never uses it.
@@ -8,15 +11,25 @@
 # The memai role and database are created by docker/postgres-init/ on the first
 # start with an empty volume. To recreate them: docker compose down -v
 #
-# The worker service (embeds memories with Amazon Bedrock) runs only with its
-# profile, since it needs a Bedrock API key:
-#   echo -n 'your-bedrock-api-key' > bedrock-api-key   # git-ignored
-#   uv run memai db upgrade                             # the worker needs the latest schema
-#   docker compose --profile worker up -d --build
-# Without the profile, `docker compose up -d` starts PostgreSQL only.
+# The app profile needs three secret files next to this file (all git-ignored):
+#   signing-key.pem         token-signing key:  uv run memai signing-key generate > signing-key.pem
+#   bedrock-api-key-worker  Bedrock API key for the worker (embeds memories)
+#   bedrock-api-key-api     a second Bedrock API key for the API server (embeds search queries)
+# Then create the first client once:  docker compose run --rm api create-client my-agent
+# The API is at http://127.0.0.1:8282. Stop `uv run memai` first: they share the port.
 #
 # The credentials below are for local development only. In production, use a
 # managed secret for the passwords and pass the URL via MEMAI_DATABASE_URL(_FILE).
+
+# Settings shared by every memai service (same image, same database).
+x-memai: &memai
+  build: .
+  image: memai:local
+  environment: &memai-env
+    MEMAI_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
+    MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
+    MEMAI_BEDROCK_REGION: eu-north-1
+
 services:
   postgres:
     # PostgreSQL 17 with the pgvector extension (used for memory embeddings).
@@ -38,23 +51,56 @@ services:
       timeout: 3s
       retries: 10
 
-  worker:
-    # `memai worker`, built from this repository (Dockerfile). Runs separately from
-    # the API server; any number can run (docker compose up --scale worker=2).
-    profiles: ["worker"]
-    build: .
-    command: ["worker"]
-    environment:
-      MEMAI_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
-      MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
-      MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key
-      MEMAI_BEDROCK_REGION: eu-north-1
-      MEMAI_WORKER_CONCURRENCY: 4
-    secrets:
-      - bedrock_api_key
+  migrate:
+    # `memai db upgrade`, once per `up`; the API server and worker wait for it.
+    <<: *memai
+    profiles: ["app"]
+    command: ["db", "upgrade"]
+    restart: "no"
     depends_on:
       postgres:
         condition: service_healthy
+
+  api:
+    # `memai serve`: the HTTP API.
+    <<: *memai
+    profiles: ["app"]
+    command: ["serve", "--host", "0.0.0.0", "--port", "8282"]
+    environment:
+      <<: *memai-env
+      MEMAI_SIGNING_KEY_FILE: /run/secrets/signing_key
+      MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_api
+    secrets:
+      - signing_key
+      - bedrock_api_key_api
+    ports:
+      - "127.0.0.1:8282:8282"  # reachable from this machine only
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8282/ready')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  worker:
+    # `memai worker`: embeds new memories. Runs separately from the API server;
+    # any number can run (docker compose --profile app up -d --scale worker=2).
+    <<: *memai
+    profiles: ["app"]
+    command: ["worker"]
+    environment:
+      <<: *memai-env
+      MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_worker
+      MEMAI_WORKER_CONCURRENCY: 4
+    secrets:
+      - bedrock_api_key_worker
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
     restart: unless-stopped
     stop_grace_period: 60s  # SIGTERM lets the memories in hand finish
 
@@ -62,5 +108,9 @@ volumes:
   postgres-data:
 
 secrets:
-  bedrock_api_key:
-    file: ./bedrock-api-key
+  signing_key:
+    file: ./signing-key.pem
+  bedrock_api_key_worker:
+    file: ./bedrock-api-key-worker
+  bedrock_api_key_api:
+    file: ./bedrock-api-key-api

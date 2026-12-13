@@ -15,7 +15,9 @@ uv run memai                                          # start the API server
 uv run memai worker                                   # in a second terminal: embed new memories
 ```
 
-The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated, the signing key is valid, and at least one client is active. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser (see [Database roles](#database-roles)).
+The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated and the signing key is valid. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser (see [Database roles](#database-roles)) or to start without a Bedrock API key. With no active client yet it starts with a warning; clients created later work without a restart.
+
+To run everything in Docker instead, see [Docker](#docker).
 
 The worker needs a Bedrock API key in `MEMAI_BEDROCK_API_KEY` (see [Running memai](#running-memai)). Check it with `uv run memai bedrock check`.
 
@@ -33,7 +35,7 @@ memai runs as two separate, long-running services from the same installation:
 | `memai worker` | Embeds queued memories with Amazon Bedrock, then marks them `ready`. Stops cleanly on Ctrl+C / `SIGTERM`, finishing the memories in hand. | database, Bedrock API key |
 | `memai bedrock check` | Embeds one test sentence to check the Bedrock key, region and model access. | Bedrock API key |
 
-With Docker Compose, the worker can run as a service: see [Docker](#docker). Setting up the Bedrock key, the embedding queue and usage reports are in [Embeddings](#embeddings).
+Docker Compose can run both, plus PostgreSQL and the migrations, with one command: see [Docker](#docker). Setting up the Bedrock key, the embedding queue and usage reports are in [Embeddings](#embeddings).
 
 Run both, as separate systemd services or containers. **The worker is never started by the API server**, so:
 
@@ -237,14 +239,28 @@ Authentication is checked before the request body, so unauthenticated callers ge
 
 The [Dockerfile](Dockerfile) builds an image that runs any memai command (`serve` by default), as a non-root user. It contains no `.env` or keys: pass settings as environment variables and secrets as `*_FILE` paths.
 
-The compose example includes a `worker` service. It starts only with its profile, because it needs a Bedrock key:
+**Docker Compose** can run the whole service: PostgreSQL, the migrations, the API server and a worker. The memai services start only with the `app` profile, so a plain `docker compose up -d` still starts PostgreSQL alone, for running memai with `uv` as in [Setup](#setup).
 
 ```sh
-printf '%s' 'your-bedrock-api-key' > bedrock-api-key      # git-ignored; mounted as a Docker secret
-uv run memai db upgrade
-docker compose --profile worker up -d --build
-docker compose --profile worker up -d --scale worker=2   # more workers
+cp docker-compose.yml.example docker-compose.yml
+uv run memai signing-key generate > signing-key.pem    # token-signing key
+printf '%s' 'worker-bedrock-api-key' > bedrock-api-key-worker # the worker's Bedrock key
+printf '%s' 'api-bedrock-api-key' > bedrock-api-key-api       # the API server's Bedrock key
+docker compose --profile app up -d --build
+docker compose run --rm api create-client my-agent    # first time only: prints the API key
 ```
+
+| Service | Runs | Notes |
+|---|---|---|
+| `postgres` | PostgreSQL with pgvector | Port `127.0.0.1:5432`. Data in the `postgres-data` volume. |
+| `migrate` | `memai db upgrade` | Runs once on every `up`, then exits; `api` and `worker` start after it succeeds. |
+| `api` | `memai serve` | `http://127.0.0.1:8282` (reachable from this machine only). Stop `uv run memai` first: same port. |
+| `worker` | `memai worker` | More workers: `docker compose --profile app up -d --scale worker=2`. |
+
+- The three key files are git-ignored and mounted as Docker secrets (`/run/secrets/…`, passed as `*_FILE` settings); they never enter the image. Use two different Bedrock keys for the API server and the worker (see [Embeddings](#embeddings)).
+- The services run with `MEMAI_ENV=production`: API docs are hidden, and memai refuses a superuser database role.
+- Any memai command runs in the same setup with `docker compose run --rm api <command>`, e.g. `list-clients`, `usage` or `db status`.
+- After code changes, rebuild with `docker compose --profile app up -d --build`. `docker compose --profile app down` stops everything; add `-v` to also delete the database.
 
 ## Database
 
