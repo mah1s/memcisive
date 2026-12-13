@@ -23,3 +23,6 @@ auth.db-shm
 
 # Local docker files
 docker-compose.yml
+
+# Local design notes
+design-local.md
