@@ -107,6 +107,7 @@ def check_startup() -> None:
     get_token_ttl()
     token_strict_mode()
     db.check_schema()  # reachable and fully migrated
+    db.check_role()  # row-level security applies to the role memai connects as
     if not any(c.active for c in get_client_store().all()):
         raise RuntimeError("No active clients. Create one with: memai create-client <client-id>")
 

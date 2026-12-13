@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
-from conftest import add_memory, bearer, get_token
+from conftest import add_memory, bearer, get_token, replace_url
 from fastapi.testclient import TestClient
 
 from mem_ai import db
@@ -12,22 +12,20 @@ from mem_ai.auth.clients import hash_key
 from mem_ai.main import check_startup, create_app
 
 
-def _other_database_url(url: str, name: str) -> str:
-    return url.rsplit("/", 1)[0] + f"/{name}"
-
-
 @pytest.fixture
-def empty_database(migrated_database, monkeypatch):
-    """A brand-new, never-migrated database on the same server."""
+def empty_database(migrated_database, admin_database_url, monkeypatch):
+    """A brand-new, never-migrated database on the same server, owned by memai's role."""
     name = "memai_empty"
-    with psycopg.connect(migrated_database, autocommit=True) as conn:
+    with psycopg.connect(migrated_database) as conn:
+        role = conn.execute("SELECT current_user").fetchone()[0]
+    with psycopg.connect(admin_database_url, autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        conn.execute(f"CREATE DATABASE {name}")
-    url = _other_database_url(migrated_database, name)
+        conn.execute(f'CREATE DATABASE {name} OWNER "{role}"')
+    url = replace_url(migrated_database, dbname=name)
     monkeypatch.setenv("MEMAI_DATABASE_URL", url)
     yield url
     db.close_pools()
-    with psycopg.connect(migrated_database, autocommit=True) as conn:
+    with psycopg.connect(admin_database_url, autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
 
 
@@ -51,6 +49,39 @@ def test_unmigrated_database_is_detected_and_upgradable(empty_database, store):
     store.create("agent")
     db.upgrade()  # running it again is a no-op
     assert [c.id for c in store.all()] == ["agent"]
+
+
+# ---- database role ----------------------------------------------------------------
+
+
+def test_memai_connects_as_a_normal_role(monkeypatch, store):
+    role = db.current_role()
+    assert not role.superuser and not role.bypass_rls
+    assert db.role_problem(role) is None
+    monkeypatch.setenv("MEMAI_ENV", "production")
+    store.create("agent")
+    check_startup()  # no error
+
+
+@pytest.mark.parametrize("env", ["production", "staging"])
+def test_superuser_is_refused_outside_development(admin_database_url, monkeypatch, env):
+    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    monkeypatch.setenv("MEMAI_ENV", env)
+    with pytest.raises(RuntimeError, match="which is a superuser"):
+        check_startup()
+
+
+def test_superuser_only_warns_in_development(admin_database_url, monkeypatch, caplog, store):
+    store.create("agent")
+    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    check_startup()  # MEMAI_ENV=development: starts anyway
+    assert "which is a superuser" in caplog.text
+    assert "MEMAI_ENV=development" in caplog.text
+
+
+def test_bypass_rls_role_is_a_problem():
+    problem = db.role_problem(db.RoleInfo("app", superuser=False, bypass_rls=True))
+    assert problem and "bypass row-level security" in problem
 
 
 def test_database_url_validation(monkeypatch):

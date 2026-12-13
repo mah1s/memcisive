@@ -6,6 +6,7 @@ mem-ai serves as memory for AI agents.
 
 ```sh
 cp .env.example .env
+cp docker-compose.yml.example docker-compose.yml      # local copy (git-ignored)
 docker compose up -d                                  # PostgreSQL (with pgvector) for local development
 uv run memai db upgrade                               # create / update the database tables
 uv run memai signing-key generate > signing-key.pem   # token-signing key (git-ignored)
@@ -13,7 +14,7 @@ uv run memai create-client my-agent                   # prints the agent's API k
 uv run memai                                          # start the server
 ```
 
-The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated, the signing key is valid, and at least one client is active.
+The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated, the signing key is valid, and at least one client is active. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser (see [Database roles](#database-roles)).
 
 Several memai servers can run against the same database: clients, keys and revocations are shared immediately.
 
@@ -142,9 +143,35 @@ memai uses PostgreSQL with the pgvector extension. Schema changes are versioned 
 | Command | Effect |
 |---|---|
 | `memai db upgrade` | Apply pending migrations. Safe to run repeatedly; run it on deploy, before starting servers. |
-| `memai db status` | Show the database's current and the latest schema revision. |
+| `memai db status` | Show the database's current and latest schema revision, and the role memai connects as. |
 
 To add a migration (developers): `uv run alembic revision -m "describe the change"`, then write the SQL in the new file under `src/mem_ai/migrations/versions/`.
+
+### Database roles
+
+memai must connect as a **normal role**: not a superuser, and without `BYPASSRLS`. The database itself keeps clients' memories apart with row-level security, and Postgres skips row-level security for those roles.
+
+| `MEMAI_ENV` | Connected as a superuser or `BYPASSRLS` role |
+|---|---|
+| `development` | memai starts, and logs a warning. |
+| anything else (`production`, `staging`, …) | memai refuses to start. |
+
+**Local (Docker Compose).** The `postgres` superuser is for administration only. On first start with an empty volume, [docker/postgres-init/01-memai-role.sh](docker/postgres-init/01-memai-role.sh) creates the normal role `memai`, the `memai` database owned by it, and the pgvector extension. Init scripts run only on an empty volume; to recreate the database from scratch (**deletes all local data**):
+
+```sh
+docker compose down -v && docker compose up -d && uv run memai db upgrade
+```
+
+**Production.** Run once as a superuser (or your provider's admin role), with your own password:
+
+```sql
+CREATE ROLE memai LOGIN PASSWORD '…' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+CREATE DATABASE memai OWNER memai;
+\connect memai
+CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector can only be created by a superuser
+```
+
+memai and `memai db upgrade` then connect as `memai`. Owning the database is all migrations need.
 
 ## Tests
 
@@ -152,4 +179,6 @@ To add a migration (developers): `uv run alembic revision -m "describe the chang
 uv run pytest
 ```
 
-Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. To use an existing database instead, set `MEMAI_TEST_DATABASE_URL`; **all its tables are emptied during the run**, so never point it at real data.
+Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. As in production, tests connect as a normal role.
+
+To use an existing database instead, set `MEMAI_TEST_DATABASE_URL` to a normal role that owns the database (the tests refuse a superuser). Optionally set `MEMAI_TEST_ADMIN_DATABASE_URL` to a superuser on the same database; tests that need one are skipped without it. **All tables are emptied during the run**, so never point these at real data.

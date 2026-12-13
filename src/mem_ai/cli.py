@@ -12,7 +12,7 @@
     memai signing-key info        show the configured signing keys' ids
 
     memai db upgrade              apply database migrations
-    memai db status               show the current and latest schema revision
+    memai db status               show the schema revision and the connected role
 
 Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
 changes apply to new token requests immediately. Already-issued tokens stay
@@ -66,7 +66,7 @@ def _build_parser() -> argparse.ArgumentParser:
     database = sub.add_parser("db", help="manage the database schema")
     database_sub = database.add_subparsers(dest="db_command", required=True)
     database_sub.add_parser("upgrade", help="apply all pending migrations")
-    database_sub.add_parser("status", help="show the current and latest schema revision")
+    database_sub.add_parser("status", help="show the schema revision and the connected role")
 
     return parser
 
@@ -77,10 +77,21 @@ def _db_command(command: str) -> None:
         print(f"Database is at the latest schema revision ({db.head_revision()}).")
     elif command == "status":
         current, head = db.current_revision(), db.head_revision()
+        role = db.current_role()
         print(f"current  {current or '(not migrated)'}")
         print(f"latest   {head}")
+        print(
+            f"role     {role.name} (superuser: {_yes_no(role.superuser)}, "
+            f"bypass RLS: {_yes_no(role.bypass_rls)})"
+        )
         if current != head:
             print("Run: memai db upgrade")
+        if problem := db.role_problem(role):
+            print(f"warning: {problem}")
+
+
+def _yes_no(value: bool) -> str:
+    return "yes" if value else "no"
 
 
 def _print_key(client_id: str, key: str) -> None:

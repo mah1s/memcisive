@@ -1,21 +1,32 @@
-# Local development services. Start with: docker compose up -d
+# Local development services. Copy to docker-compose.yml, then: docker compose up -d
+#
+# Two database roles:
+#   postgres  superuser, for administration only (psql, backups). memai never uses it.
+#   memai     normal role that owns the memai database; memai and its migrations
+#             connect as it. Superusers skip row-level security, which keeps
+#             clients' memories apart, so memai must not connect as one.
+# The memai role and database are created by docker/postgres-init/ on the first
+# start with an empty volume. To recreate them: docker compose down -v
 #
 # The credentials below are for local development only. In production, use a
-# managed secret for the password and pass the URL via MEMAI_DATABASE_URL(_FILE).
+# managed secret for the passwords and pass the URL via MEMAI_DATABASE_URL(_FILE).
 services:
   postgres:
     # PostgreSQL 17 with the pgvector extension (used for memory embeddings).
     image: pgvector/pgvector:pg17
     environment:
-      POSTGRES_USER: memai
-      POSTGRES_PASSWORD: memai
-      POSTGRES_DB: memai
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      MEMAI_DB_NAME: memai
+      MEMAI_DB_USER: memai
+      MEMAI_DB_PASSWORD: memai
     ports:
       - "127.0.0.1:5432:5432"  # reachable from this machine only
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U memai -d memai"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d memai"]
       interval: 5s
       timeout: 3s
       retries: 10

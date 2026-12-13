@@ -86,9 +86,17 @@ def test_db_status_and_upgrade(capsys):
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert f"current  {db.head_revision()}" in out and "Run:" not in out
+    assert "(superuser: no, bypass RLS: no)" in out and "warning" not in out
 
     assert run(["db", "upgrade"]) == 0
     assert "latest schema revision" in capsys.readouterr().out
+
+
+def test_db_status_warns_about_a_superuser(capsys, monkeypatch, admin_database_url):
+    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    assert run(["db", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "superuser: yes" in out and "warning:" in out
 
 
 def test_unreachable_database_is_a_clear_error(capsys, monkeypatch):
