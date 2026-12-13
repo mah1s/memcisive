@@ -36,8 +36,16 @@ def sign(key, kid=None, **overrides):
 # ---- what a valid token needs ---------------------------------------------------
 
 
-def test_well_formed_token_signed_by_active_key_is_accepted(client, signing_key):
+def test_well_formed_token_signed_by_active_key_is_accepted(client, signing_key, api_key):
     assert add_memory(client, sign(signing_key)).status_code == 201
+
+
+def test_valid_token_of_a_deleted_client_is_401(client, signing_key):
+    # Stateless mode accepts the token, but the client is gone (or never existed).
+    r = add_memory(client, sign(signing_key, sub="deleted-agent"))
+    assert r.status_code == 401
+    assert r.json()["error"] == "invalid_token"
+    assert r.headers["www-authenticate"] == 'Bearer error="invalid_token"'
 
 
 @pytest.mark.parametrize(

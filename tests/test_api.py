@@ -5,7 +5,7 @@ from conftest import add_memory, bearer, get_token
 from fastapi.testclient import TestClient
 
 from mem_ai.main import create_app
-from mem_ai.memories import MAX_CONTENT_LENGTH
+from mem_ai.memories.models import MAX_CONTENT_LENGTH
 
 
 @pytest.fixture

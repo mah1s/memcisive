@@ -4,29 +4,12 @@ from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
 import pytest
-from conftest import add_memory, bearer, get_token, replace_url
+from conftest import add_memory, bearer, get_token
 from fastapi.testclient import TestClient
 
 from mem_ai import db
 from mem_ai.auth.clients import hash_key
 from mem_ai.main import check_startup, create_app
-
-
-@pytest.fixture
-def empty_database(migrated_database, admin_database_url, monkeypatch):
-    """A brand-new, never-migrated database on the same server, owned by memai's role."""
-    name = "memai_empty"
-    with psycopg.connect(migrated_database) as conn:
-        role = conn.execute("SELECT current_user").fetchone()[0]
-    with psycopg.connect(admin_database_url, autocommit=True) as conn:
-        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        conn.execute(f'CREATE DATABASE {name} OWNER "{role}"')
-    url = replace_url(migrated_database, dbname=name)
-    monkeypatch.setenv("MEMAI_DATABASE_URL", url)
-    yield url
-    db.close_pools()
-    with psycopg.connect(admin_database_url, autocommit=True) as conn:
-        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
 
 
 # ---- migrations -------------------------------------------------------------------
@@ -208,8 +191,13 @@ def test_requests_get_503_when_database_is_down(store, unreachable_database):
     assert r.headers["retry-after"] == "5"
 
 
-def test_tokens_keep_working_while_database_is_down(client, store, monkeypatch):
-    """Stateless mode: verifying a token needs no database."""
+def test_tokens_are_verified_while_database_is_down(client, store, monkeypatch):
+    """Stateless mode: verifying a token needs no database, only storing the memory does."""
     token = get_token(client, store.create("agent"))
     monkeypatch.setenv("MEMAI_DATABASE_URL", "postgresql://memai:memai@127.0.0.1:1/memai")
-    assert add_memory(client, token).status_code == 201
+    monkeypatch.setattr(db, "POOL_TIMEOUT_SECONDS", 1)
+    # A bad token is still rejected as such (401, not 503)...
+    assert add_memory(client, token + "x").status_code == 401
+    # ...and a good one gets past authentication, then 503 because storage is down.
+    r = add_memory(client, token)
+    assert r.status_code == 503 and r.headers["retry-after"] == "5"

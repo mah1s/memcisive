@@ -167,6 +167,23 @@ def migrated_database(database_url) -> str:
     return database_url
 
 
+@pytest.fixture
+def empty_database(migrated_database, admin_database_url, monkeypatch):
+    """A brand-new, never-migrated database on the same server, owned by memai's role."""
+    name = "memai_empty"
+    with psycopg.connect(migrated_database) as conn:
+        role = conn.execute("SELECT current_user").fetchone()[0]
+    with psycopg.connect(admin_database_url, autocommit=True) as conn:
+        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+        conn.execute(f'CREATE DATABASE {name} OWNER "{role}"')
+    url = replace_url(migrated_database, dbname=name)
+    monkeypatch.setenv("MEMAI_DATABASE_URL", url)
+    yield url
+    db.close_pools()
+    with psycopg.connect(admin_database_url, autocommit=True) as conn:
+        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
+
+
 def truncate_all(database_url: str) -> None:
     with psycopg.connect(database_url, autocommit=True) as conn:
         tables = [

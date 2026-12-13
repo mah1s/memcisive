@@ -19,7 +19,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
 from pydantic import BaseModel
 
-from mem_ai import db, memories
+from mem_ai import db
 from mem_ai.auth import (
     get_client_store,
     get_keyring,
@@ -29,6 +29,7 @@ from mem_ai.auth import (
 )
 from mem_ai.config import docs_enabled, get_token_ttl, token_strict_mode
 from mem_ai.errors import APIError, error_responses, install_error_handlers
+from mem_ai.memories.routes import router as memories_router
 
 logger = logging.getLogger(__name__)
 
@@ -86,7 +87,7 @@ def create_app() -> FastAPI:
 
     # Protected endpoints: every route added here requires a valid access token.
     protected = APIRouter(dependencies=[Depends(require_client)])
-    protected.include_router(memories.router)
+    protected.include_router(memories_router)
 
     v1 = APIRouter(prefix=API_PREFIX, responses=error_responses(422))
     v1.include_router(token_router)

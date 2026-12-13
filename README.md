@@ -54,7 +54,7 @@ curl -X POST localhost:8282/v1/memories \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"content":"The user prefers concise answers.","metadata":{"source":"chat"}}'
-# → 201 {"id":"…","client_id":"my-agent","content":"…","metadata":{"source":"chat"},"created_at":"…"}
+# → 201 {"id":"…","client_id":"my-agent","content":"…","metadata":{"source":"chat"},"status":"pending","created_at":"…"}
 ```
 
 Clients should cache the token and request a new one shortly before `expires_in` runs out, not once per call.
@@ -108,7 +108,7 @@ API endpoints are versioned under `/v1`. `/health`, `/ready` and `/.well-known/j
 | GET | `/ready` | none | Readiness: the database is reachable. `503` otherwise. Point load balancers here. |
 | GET | `/.well-known/jwks.json` | none | memai's public signing keys |
 | POST | `/v1/auth/token` | API key | Exchange an API key for an access token. Body (optional): `{"scope": "…"}` |
-| POST | `/v1/memories` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201` with the memory. Not stored yet: printed to stdout. |
+| POST | `/v1/memories` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201` with the stored memory. Content is English, 1–100,000 characters, and cannot be edited later; metadata is a JSON object of at most 16 KB and 8 levels. |
 
 Request bodies reject unknown fields. `content` is required (1–100,000 characters); `metadata` is an optional JSON object. The full schema is at `/docs` in development.
 
