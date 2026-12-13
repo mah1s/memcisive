@@ -57,7 +57,7 @@ def test_finds_memories_by_meaning(api, tokens, embed_all):
     r = search(api, tokens["alice"], "Which beverage does she like?")
     assert r.status_code == 200
     body = r.json()
-    assert body["mode"] == "hybrid"
+    assert body["mode"] == "semantic"
     first = body["data"][0]
     assert set(first) == {"memory", "score", "match"}
     assert first["memory"]["content"] == "She loves green tea."
@@ -119,7 +119,7 @@ def test_bedrock_failure_falls_back_to_keywords(api, tokens, embedder, embed_all
     assert body["mode"] == "keyword"
     assert [d["memory"]["content"] for d in body["data"]] == ["She loves green tea."]
     body = search(api, tokens["alice"], "Which beverage?").json()  # Bedrock is back
-    assert body["mode"] == "hybrid" and body["data"]
+    assert body["mode"] == "semantic" and body["data"]
 
 
 def test_real_embedder_timeout_falls_back_to_keywords(client, tokens):
@@ -176,3 +176,40 @@ def test_needs_read_scope(api, store):
 def test_needs_a_token(api):
     r = api.post("/v1/memories/search", json={"query": "tea"})
     assert r.status_code == 401
+
+
+# ---- review additions -------------------------------------------------------------
+
+
+def test_deleted_clients_token_finds_nothing(api, store, embed_all):
+    token = get_token(api, store.create("leaving"))
+    add_memory(api, token, {"content": "She loves green tea."})
+    embed_all()
+    store.delete("leaving")  # the token stays valid until it expires (stateless)
+
+    r = search(api, token, "green tea")
+    assert r.status_code == 200 and r.json()["data"] == []
+
+
+def test_longest_query(api, tokens):
+    assert search(api, tokens["alice"], "tea " * 250).status_code == 200  # 1,000 characters
+
+
+def test_keyword_only_search_records_no_usage(client, store, migrated_database):
+    token = get_token(client, store.create("alice"))  # no Bedrock key: keyword only
+    search(client, token, "tea")
+    with psycopg.connect(migrated_database) as conn:
+        conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+        assert conn.execute("SELECT count(*) FROM client_usage").fetchone()[0] == 0
+
+
+def test_concurrent_searches_count_every_call(tokens, embedder, migrated_database):
+    from concurrent.futures import ThreadPoolExecutor
+
+    query_embedder = QueryEmbedder(embedder, db.get_pool())
+    with ThreadPoolExecutor(8) as pool:
+        list(pool.map(lambda i: query_embedder.embed("alice", "tea please"), range(40)))
+    with psycopg.connect(migrated_database) as conn:
+        conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+        rows = conn.execute("SELECT requests, input_tokens FROM client_usage").fetchall()
+    assert rows == [(40, 80)]

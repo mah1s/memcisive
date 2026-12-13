@@ -142,7 +142,7 @@ API endpoints are versioned under `/v1`. `/health`, `/ready` and `/.well-known/j
 | GET | `/v1/memories` | access token, `memory:read` | List the client's memories, newest first: `{"data": […], "next_cursor": "…"}`. Query: `limit` (1–100, default 20), `cursor`, `metadata`. |
 | GET | `/v1/memories/{id}` | access token, `memory:read` | Get one memory. |
 | DELETE | `/v1/memories/{id}` | access token, `memory:write` | Delete a memory **permanently**. Returns `204`. |
-| POST | `/v1/memories/search` | access token, `memory:read` | Search the client's memories by meaning and keywords. Body: `{"query": "…", "limit": 10, "metadata": {…}}`. |
+| POST | `/v1/memories/search` | access token, `memory:read` | Search the client's memories by meaning. Body: `{"query": "…", "limit": 10, "metadata": {…}}`. |
 
 Clients only ever see their own memories: another client's memory returns `404`, exactly like one that doesn't exist.
 
@@ -169,14 +169,14 @@ Keys are 1–255 visible ASCII characters (no spaces), scoped to the client, and
 ```sh
 curl -X POST localhost:8282/v1/memories/search -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H 'Content-Type: application/json' -d '{"query": "Is the user allergic to anything?", "limit": 5}'
-# → 200 {"data": [{"memory": {…}, "score": 0.0325, "match": "The user is allergic to peanuts."}], "mode": "hybrid"}
+# → 200 {"data": [{"memory": {…}, "score": 0.0164, "match": "The user is allergic to peanuts."}], "mode": "semantic"}
 ```
 
-- Matches **by meaning** (semantic search, so "peanut allergy" finds "can't eat nuts") **and by keywords** (any of the query's words, in any form: "allergy" matches "allergic"), combined into one ranking.
+- Ranks **by meaning** (semantic search), so a question finds the memory that answers it without sharing its words: "Does the user have any food allergies?" finds "The user is allergic to peanuts.".
 - `query`: 1–1,000 characters of English. `limit`: 1–50, default 10. `metadata`: only memories whose metadata contains this object, as in listing.
 - `match` is the part of the memory that matched best (long memories are searched in parts); `score` orders this response's results and isn't comparable across searches.
-- New memories are found by keywords immediately, and by meaning once embedded (`status: ready`).
-- `mode` is `hybrid` normally. It is `keyword` when semantic search was unavailable for that request (Bedrock slow or failing, or no Bedrock key in development): results then come from keyword matching only, rather than an error.
+- New memories are found by keywords (any of the query's words, in any form: "allergy" matches "allergic") until they are embedded (`status: ready`), usually within seconds, and by meaning after that.
+- `mode` is `semantic` normally. It is `keyword` when semantic search was unavailable for that request (Bedrock slow or failing, or no Bedrock key in development): results then come from keyword matching only, which is less precise, rather than an error.
 
 **Listing.** Pass each response's `next_cursor` as `cursor` to get the next page, until it is `null`. Pages stay consistent while memories are being added. `metadata` filters by JSON containment, URL-encoded: `metadata={"source":"chat"}` matches memories whose metadata includes `"source": "chat"`, whatever else they contain.
 

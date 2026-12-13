@@ -4,7 +4,7 @@
     GET    /v1/memories        list memories, newest first      memory:read
     GET    /v1/memories/{id}   get one memory                   memory:read
     DELETE /v1/memories/{id}   delete a memory permanently      memory:write
-    POST   /v1/memories/search search by meaning and keywords   memory:read
+    POST   /v1/memories/search search by meaning                memory:read
 
 A memory of another client is indistinguishable from one that doesn't exist
 (404), so ids can't be probed.
@@ -224,12 +224,12 @@ def delete_memory(memory_id: UUID, client: Writer, store: Store) -> Response:
 def search_memories(
     search: SearchRequest, client: Reader, store: Store, embedder: QueryEmbedding
 ) -> SearchResults:
-    """The calling client's memories that best match `query`, most relevant first:
-    by meaning (semantic search) and by keywords, combined. Each result includes the
-    part of the memory that matched best. Requires the `memory:read` scope.
+    """The calling client's memories that best match `query`, most relevant first,
+    ranked by meaning (semantic search). Each result includes the part of the memory
+    that matched best. Requires the `memory:read` scope.
 
-    New memories are found by keywords at once and by meaning once embedded
-    (`status: ready`). If semantic search is unavailable, results come from keyword
+    New memories are found by keywords until they are embedded (`status: ready`),
+    then by meaning. If semantic search is unavailable, results come from keyword
     matching alone and `mode` is `keyword`.
     """
     query_vector = embedder.embed(client.id, search.query) if embedder else None

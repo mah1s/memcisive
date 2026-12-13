@@ -59,6 +59,12 @@ def test_nothing_of_another_client_is_observable(client, tokens):
     )
     assert r.status_code == 201 and r.json()["client_id"] == "bob"
 
+    # Search, by keyword (no Bedrock key in tests) and with alice's metadata filter.
+    for body in ({"query": "alice's secret"},
+                 {"query": "secret", "metadata": {"tag": "shared-tag"}}):
+        r = client.post("/v1/memories/search", json=body, headers=bearer(bob))
+        assert r.status_code == 200 and r.json()["data"] == []
+
     # Alice still has everything.
     assert client.get(path, headers=bearer(alice)).json() == secret
     assert len(client.get("/v1/memories", headers=bearer(alice)).json()["data"]) == 4

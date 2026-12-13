@@ -143,7 +143,8 @@ class SearchHit(BaseModel):
 
 class SearchResults(BaseModel):
     data: list[SearchHit] = Field(description="Matching memories, most relevant first.")
-    mode: Literal["hybrid", "keyword"] = Field(
-        description="hybrid: matched by meaning and by keywords. keyword: matched by keywords "
-        "only, because semantic search was unavailable for this request."
+    mode: Literal["semantic", "keyword"] = Field(
+        description="semantic: ranked by meaning (memories not embedded yet are matched by "
+        "keywords). keyword: matched by keywords only, because semantic search was "
+        "unavailable for this request."
     )

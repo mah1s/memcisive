@@ -1,4 +1,4 @@
-"""MemoryStore.search: hybrid (vector + keyword) retrieval with reciprocal rank fusion."""
+"""MemoryStore.search: ranked by meaning; keywords for unembedded memories and as a fallback."""
 
 import psycopg
 import pytest
@@ -52,7 +52,7 @@ def test_meaning_is_found_without_shared_words(memories, embedder, embed_all):
     embed_all()
 
     results = search(memories, embedder, "Which beverage does she like?")
-    assert results.mode == "hybrid"
+    assert results.mode == "semantic"
     assert contents(results)[0] == "She loves green tea in the morning."
 
 
@@ -92,17 +92,37 @@ def test_query_syntax_is_not_interpreted(memories, embedder, embed_all):
         assert contents(search(memories, embedder, query, vector=False)) == ["Tea and coffee."]
 
 
-def test_matching_both_ways_ranks_first(memories, embedder, embed_all):
-    memories.create("alice", "Fixed the coffee machine.")  # both keywords and the meaning
-    memories.create("alice", "Drinks tea every afternoon.")  # the meaning only
-    memories.create("alice", "The washing machine is broken.")  # one keyword only
+def test_shared_words_dont_outrank_meaning(memories, embedder, embed_all):
+    """The measured problem: every memory says "the user", so keyword overlap
+    must not reorder embedded memories; meaning alone ranks them."""
+    memories.create("alice", "The user drinks tea.")  # the answer, by meaning
+    memories.create("alice", "The user said the user interface confuses the user.")
     embed_all()
 
-    results = search(memories, embedder, "coffee machine")
-    assert contents(results)[0] == "Fixed the coffee machine."
-    assert len(results.hits) == 3
-    assert [h.score for h in results.hits] == sorted((h.score for h in results.hits),
-                                                     reverse=True)
+    results = search(memories, embedder, "What does the user like to drink?")
+    assert results.mode == "semantic"
+    assert contents(results)[0] == "The user drinks tea."
+    # In keyword mode (no vectors), word overlap is all there is.
+    keyword = search(memories, embedder, "What does the user like to drink?", vector=False)
+    assert contents(keyword)[0] == "The user said the user interface confuses the user."
+
+
+def test_unembedded_memories_interleave_vector_hits_win_ties(memories, embedder, embed_all):
+    memories.create("alice", "Green tea every morning.")
+    embed_all()
+    memories.create("alice", "Green tea at night.")  # pending: keyword rank 1
+
+    results = search(memories, embedder, "green tea")
+    assert contents(results) == ["Green tea every morning.", "Green tea at night."]
+    assert results.hits[0].score == results.hits[1].score  # both rank 1 in their list
+
+
+def test_embedded_memories_are_not_keyword_candidates(memories, embedder, embed_all):
+    memories.create("alice", "Booked a flight to Paris.")
+    embed_all()
+    # Only this memory exists, so it is the nearest vector whatever the query:
+    [hit] = search(memories, embedder, "Paris").hits
+    assert hit.score == pytest.approx(1 / 61)  # rank 1 once (vector), not twice
 
 
 # ---- results ------------------------------------------------------------------------
@@ -274,3 +294,59 @@ def test_hnsw_iterative_scan_finds_a_clients_rows_among_many_others(
             with_iterative = conn.execute(query, (to_halfvec(vector),)).fetchall()
     assert len(without) < 5  # the problem: ef_search candidates are all bob's
     assert len(with_iterative) == 5
+
+
+# ---- review additions -------------------------------------------------------------
+
+
+def test_row_level_security_backs_up_search(memories, embedder, embed_all, monkeypatch):
+    """Even if search were asked for alice while acting as bob (a bug), it sees nothing:
+    every condition says alice, but the database only shows bob's rows."""
+    memories.create("alice", "Alice drinks tea.")
+    embed_all()
+    acting_as_bob = memories._as_client.__func__
+
+    monkeypatch.setattr(type(memories), "_as_client",
+                        lambda self, client_id: acting_as_bob(self, "bob"))
+    assert search(memories, embedder, "tea drinks").hits == []
+
+
+def test_failed_memories_are_still_found_by_keyword(memories, embedder, embed_all):
+    from fakes import rejected
+
+    embedder.fail_next(rejected())
+    memory = memories.create("alice", "Tea that Bedrock rejected.").memory
+    embed_all()
+    assert memories.get("alice", memory.id).status == "failed"
+    [hit] = search(memories, embedder, "tea").hits
+    assert hit.memory.status == "failed"
+
+
+def test_results_are_stable(memories, embedder, embed_all):
+    for i in range(8):
+        memories.create("alice", "Same tea note.")  # identical: ties everywhere
+    embed_all()
+    first = [h.memory.id for h in search(memories, embedder, "tea").hits]
+    assert len(first) == 8
+    for _ in range(3):
+        assert [h.memory.id for h in search(memories, embedder, "tea").hits] == first
+
+
+def test_a_memory_matching_in_several_chunks_appears_once(memories, embedder, embed_all):
+    text = "\n\n".join([
+        "Espresso is the user's favourite coffee. " * 25,  # meaning and keywords
+        "Unrelated notes about the garden and coffee beans. " * 25,  # keywords only
+    ])
+    memory = memories.create("alice", text).memory
+    assert len(memories.chunks("alice", memory.id)) >= 2
+    embed_all()
+    hits = search(memories, embedder, "coffee").hits
+    assert [h.memory.id for h in hits] == [memory.id]
+
+
+@pytest.mark.parametrize("query", ["日本語のメモ", "café crème", "🍵🍵", "naïve résumé", "a" * 1000])
+def test_unusual_queries_do_not_fail(memories, embedder, embed_all, query):
+    memories.create("alice", "Café crème every morning.")
+    embed_all()
+    search(memories, embedder, query)
+    search(memories, embedder, query, vector=False)

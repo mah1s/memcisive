@@ -63,21 +63,21 @@ class Page:
 @dataclass(frozen=True)
 class SearchHit:
     memory: Memory
-    score: float  # reciprocal rank fusion score: orders results, not comparable across queries
+    score: float  # 1 / (RANK_K + rank): orders results, not comparable across queries
     match: str  # the memory's chunk that matched best
 
 
 @dataclass(frozen=True)
 class SearchResults:
     hits: list[SearchHit]
-    mode: Literal["hybrid", "keyword"]  # keyword: no query vector (Bedrock unavailable)
+    mode: Literal["semantic", "keyword"]  # keyword: no query vector (Bedrock unavailable)
 
 
-# Search tuning. Candidates: chunks taken from each of vector and keyword search
-# before fusing. RRF_K: the usual reciprocal rank fusion constant; larger values
-# flatten the difference between top and lower ranks.
+# Search tuning. Candidates: chunks taken from each of vector and keyword search.
+# RANK_K turns a rank into a score, 1 / (RANK_K + rank) (as in reciprocal rank
+# fusion), so the two lists interleave by rank.
 SEARCH_CANDIDATES = 50
-RRF_K = 60
+RANK_K = 60
 # HNSW: candidates examined per search (default 40, below SEARCH_CANDIDATES).
 HNSW_EF_SEARCH = 100
 
@@ -253,19 +253,27 @@ class MemoryStore:
     ) -> SearchResults:
         """The client's memories that best match `query`, best first.
 
-        Hybrid: the SEARCH_CANDIDATES chunks closest to query_vector (vectors of
-        `model` only: other models' vectors aren't comparable) and the
-        SEARCH_CANDIDATES best keyword matches are merged by reciprocal rank fusion,
-        score = sum of 1 / (RRF_K + rank) over both lists. Each memory is ranked by
-        its best chunk. Without query_vector, keyword matches only.
-        `metadata` (JSON containment) is applied while picking candidates, so a
-        narrow filter still finds its matches.
+        Semantic (with query_vector): embedded memories are ranked by meaning only,
+        the SEARCH_CANDIDATES chunks closest to query_vector (vectors of `model`
+        only: other models' vectors aren't comparable). Keywords are used only for
+        chunks without such a vector (memories still pending, failed, or embedded
+        with an older model), so new memories are found at once; the two lists
+        interleave by rank, vector hits first on ties.
+
+        Keyword (no query_vector, e.g. Bedrock unavailable): keyword matches only.
+
+        Keyword matching doesn't rank embedded memories because almost every agent
+        memory shares words like "user" with the question, which made the ranking
+        worse than meaning alone (measured, see design notes).
+
+        Each memory is ranked by its best chunk. `metadata` (JSON containment) is
+        applied while picking candidates, so a narrow filter still finds its matches.
         """
         params: dict[str, Any] = {
             "client": client_id,
             "query": query,
             "k": SEARCH_CANDIDATES,
-            "rrf_k": RRF_K,
+            "rank_k": RANK_K,
             "limit": limit,
             "metadata": Jsonb(metadata or {}),
         }
@@ -274,24 +282,29 @@ class MemoryStore:
             "WHERE client_id = %(client)s AND metadata @> %(metadata)s)"
             if metadata else ""
         )
+        # Keyword candidates: in semantic mode, only chunks the vectors can't rank.
+        unembedded = (
+            "AND embedding_model IS DISTINCT FROM %(model)s" if query_vector is not None else ""
+        )
+        params["model"] = model
         candidates = [
             f"""
-            SELECT memory_id, chunk_index,
+            SELECT memory_id, chunk_index, 1 AS source,
                    row_number() OVER (ORDER BY score DESC, memory_id, chunk_index) AS rank
             FROM (
                 SELECT memory_id, chunk_index, ts_rank_cd(search_tsv, q) AS score
                 FROM memory_chunks, ({_ANY_WORD_QUERY}) AS words(q)
-                WHERE client_id = %(client)s AND search_tsv @@ q {in_filter}
+                WHERE client_id = %(client)s AND search_tsv @@ q {unembedded} {in_filter}
                 ORDER BY score DESC
                 LIMIT %(k)s
             ) AS keyword
             """
         ]
         if query_vector is not None:
-            params |= {"vector": to_halfvec(query_vector), "model": model}
+            params["vector"] = to_halfvec(query_vector)
             candidates.append(
                 f"""
-                SELECT memory_id, chunk_index,
+                SELECT memory_id, chunk_index, 0 AS source,
                        row_number() OVER (ORDER BY distance, memory_id, chunk_index) AS rank
                 FROM (
                     SELECT memory_id, chunk_index,
@@ -314,15 +327,11 @@ class MemoryStore:
             rows = conn.execute(
                 f"""
                 WITH ranked AS ({" UNION ALL ".join(candidates)}),
-                fused AS (
-                    SELECT memory_id, chunk_index, sum(1.0 / (%(rrf_k)s + rank)) AS score
+                best AS (  -- each memory's best chunk (a memory is in one list only)
+                    SELECT DISTINCT ON (memory_id) memory_id, chunk_index, source,
+                           1.0 / (%(rank_k)s + rank) AS score
                     FROM ranked
-                    GROUP BY memory_id, chunk_index
-                ),
-                best AS (
-                    SELECT DISTINCT ON (memory_id) memory_id, chunk_index, score
-                    FROM fused
-                    ORDER BY memory_id, score DESC, chunk_index
+                    ORDER BY memory_id, rank, chunk_index
                 )
                 SELECT {", ".join(f"m.{c}" for c in _COLUMNS.split(", "))},
                        best.score::float8, c.content
@@ -330,7 +339,7 @@ class MemoryStore:
                 JOIN memories m ON m.client_id = %(client)s AND m.id = best.memory_id
                 JOIN memory_chunks c ON c.client_id = %(client)s
                      AND c.memory_id = best.memory_id AND c.chunk_index = best.chunk_index
-                ORDER BY best.score DESC, m.created_at DESC, m.id DESC
+                ORDER BY best.score DESC, best.source, m.created_at DESC, m.id DESC
                 LIMIT %(limit)s
                 """,
                 params,
@@ -338,7 +347,7 @@ class MemoryStore:
 
         hits = [SearchHit(Memory(**dict(zip(_COLUMNS.split(", "), row[:6]))), row[6], row[7])
                 for row in rows]
-        return SearchResults(hits, "hybrid" if query_vector is not None else "keyword")
+        return SearchResults(hits, "semantic" if query_vector is not None else "keyword")
 
     def chunks(self, client_id: str, memory_id: UUID) -> list[str]:
         """The memory's chunks, in order (for tests and diagnostics)."""
