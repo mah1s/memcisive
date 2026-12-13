@@ -10,11 +10,11 @@ one is ever missed.
 """
 
 import hashlib
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID
 
 from psycopg import Connection, errors
@@ -58,6 +58,46 @@ class Position:
 class Page:
     memories: list[Memory]
     next: Position | None  # None: this is the last page
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    memory: Memory
+    score: float  # reciprocal rank fusion score: orders results, not comparable across queries
+    match: str  # the memory's chunk that matched best
+
+
+@dataclass(frozen=True)
+class SearchResults:
+    hits: list[SearchHit]
+    mode: Literal["hybrid", "keyword"]  # keyword: no query vector (Bedrock unavailable)
+
+
+# Search tuning. Candidates: chunks taken from each of vector and keyword search
+# before fusing. RRF_K: the usual reciprocal rank fusion constant; larger values
+# flatten the difference between top and lower ranks.
+SEARCH_CANDIDATES = 50
+RRF_K = 60
+# HNSW: candidates examined per search (default 40, below SEARCH_CANDIDATES).
+HNSW_EF_SEARCH = 100
+
+
+# Keyword query: matches chunks containing ANY of the query's words (English
+# stems, stop words dropped), so natural questions like "What does the user
+# drink?" match; ts_rank_cd then ranks chunks with more of the words, closer
+# together, first. (websearch_to_tsquery would require ALL words.) Each stem is
+# quoted, so nothing in the query is read as tsquery syntax. No words: matches nothing.
+_ANY_WORD_QUERY = """
+    SELECT to_tsquery('simple', coalesce(string_agg(quote_literal(word), ' | '), ''))
+    FROM unnest(tsvector_to_array(to_tsvector('english', %(query)s))) AS word
+"""
+
+
+def to_halfvec(vector: Sequence[float] | str) -> str:
+    """pgvector's text form of a vector (strings are passed through)."""
+    if isinstance(vector, str):
+        return vector
+    return "[" + ",".join(repr(float(v)) for v in vector) + "]"
 
 
 def content_hash(content: str) -> bytes:
@@ -201,6 +241,104 @@ class MemoryStore:
         has_more = len(rows) > limit
         last = memories[-1] if memories else None
         return Page(memories, Position(last.created_at, last.id) if has_more and last else None)
+
+    def search(
+        self,
+        client_id: str,
+        query: str,
+        query_vector: Sequence[float] | None,
+        model: str,
+        limit: int,
+        metadata: dict[str, Any] | None = None,
+    ) -> SearchResults:
+        """The client's memories that best match `query`, best first.
+
+        Hybrid: the SEARCH_CANDIDATES chunks closest to query_vector (vectors of
+        `model` only: other models' vectors aren't comparable) and the
+        SEARCH_CANDIDATES best keyword matches are merged by reciprocal rank fusion,
+        score = sum of 1 / (RRF_K + rank) over both lists. Each memory is ranked by
+        its best chunk. Without query_vector, keyword matches only.
+        `metadata` (JSON containment) is applied while picking candidates, so a
+        narrow filter still finds its matches.
+        """
+        params: dict[str, Any] = {
+            "client": client_id,
+            "query": query,
+            "k": SEARCH_CANDIDATES,
+            "rrf_k": RRF_K,
+            "limit": limit,
+            "metadata": Jsonb(metadata or {}),
+        }
+        in_filter = (
+            "AND memory_id IN (SELECT id FROM memories "
+            "WHERE client_id = %(client)s AND metadata @> %(metadata)s)"
+            if metadata else ""
+        )
+        candidates = [
+            f"""
+            SELECT memory_id, chunk_index,
+                   row_number() OVER (ORDER BY score DESC, memory_id, chunk_index) AS rank
+            FROM (
+                SELECT memory_id, chunk_index, ts_rank_cd(search_tsv, q) AS score
+                FROM memory_chunks, ({_ANY_WORD_QUERY}) AS words(q)
+                WHERE client_id = %(client)s AND search_tsv @@ q {in_filter}
+                ORDER BY score DESC
+                LIMIT %(k)s
+            ) AS keyword
+            """
+        ]
+        if query_vector is not None:
+            params |= {"vector": to_halfvec(query_vector), "model": model}
+            candidates.append(
+                f"""
+                SELECT memory_id, chunk_index,
+                       row_number() OVER (ORDER BY distance, memory_id, chunk_index) AS rank
+                FROM (
+                    SELECT memory_id, chunk_index,
+                           embedding <=> %(vector)s::halfvec AS distance
+                    FROM memory_chunks
+                    WHERE client_id = %(client)s AND embedding_model = %(model)s {in_filter}
+                    ORDER BY embedding <=> %(vector)s::halfvec
+                    LIMIT %(k)s
+                ) AS nearest
+                """
+            )
+
+        with self._as_client(client_id) as conn:
+            # If PostgreSQL uses the HNSW index, keep scanning until enough of this
+            # client's chunks are found instead of stopping at ef_search rows that
+            # mostly belong to other clients. relaxed_order may return them slightly
+            # out of order; rank re-sorts by distance above.
+            conn.execute("SET LOCAL hnsw.iterative_scan = relaxed_order")
+            conn.execute(f"SET LOCAL hnsw.ef_search = {HNSW_EF_SEARCH}")
+            rows = conn.execute(
+                f"""
+                WITH ranked AS ({" UNION ALL ".join(candidates)}),
+                fused AS (
+                    SELECT memory_id, chunk_index, sum(1.0 / (%(rrf_k)s + rank)) AS score
+                    FROM ranked
+                    GROUP BY memory_id, chunk_index
+                ),
+                best AS (
+                    SELECT DISTINCT ON (memory_id) memory_id, chunk_index, score
+                    FROM fused
+                    ORDER BY memory_id, score DESC, chunk_index
+                )
+                SELECT {", ".join(f"m.{c}" for c in _COLUMNS.split(", "))},
+                       best.score::float8, c.content
+                FROM best
+                JOIN memories m ON m.client_id = %(client)s AND m.id = best.memory_id
+                JOIN memory_chunks c ON c.client_id = %(client)s
+                     AND c.memory_id = best.memory_id AND c.chunk_index = best.chunk_index
+                ORDER BY best.score DESC, m.created_at DESC, m.id DESC
+                LIMIT %(limit)s
+                """,
+                params,
+            ).fetchall()
+
+        hits = [SearchHit(Memory(**dict(zip(_COLUMNS.split(", "), row[:6]))), row[6], row[7])
+                for row in rows]
+        return SearchResults(hits, "hybrid" if query_vector is not None else "keyword")
 
     def chunks(self, client_id: str, memory_id: UUID) -> list[str]:
         """The memory's chunks, in order (for tests and diagnostics)."""

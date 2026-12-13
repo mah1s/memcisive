@@ -89,3 +89,61 @@ class MemoryList(BaseModel):
     next_cursor: str | None = Field(
         description="Pass as `cursor` to get the next page; null on the last page."
     )
+
+
+MAX_QUERY_LENGTH = 1_000  # characters
+DEFAULT_SEARCH_LIMIT = 10
+MAX_SEARCH_LIMIT = 50  # the store fuses 50 candidates from each of vector and keyword search
+
+
+class SearchRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(
+        min_length=1,
+        max_length=MAX_QUERY_LENGTH,
+        description="What to look for, in English: a question or a few words.",
+        examples=["What drinks does the user like?"],
+    )
+    limit: int = Field(
+        default=DEFAULT_SEARCH_LIMIT, ge=1, le=MAX_SEARCH_LIMIT,
+        description="Maximum number of memories to return.",
+    )
+    metadata: dict[str, Any] = Field(
+        default_factory=dict,
+        description='Only memories whose metadata contains this JSON object, e.g. {"source":"chat"}.',
+        examples=[{"source": "chat"}],
+    )
+
+    @field_validator("query")
+    @classmethod
+    def _query_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must not be blank")
+        if "\x00" in value:
+            raise ValueError("query must not contain NUL characters")
+        return value
+
+    @field_validator("metadata")
+    @classmethod
+    def _limit_filter(cls, value: dict[str, Any]) -> dict[str, Any]:
+        return validate_metadata(value)
+
+
+class SearchHit(BaseModel):
+    memory: Memory
+    score: float = Field(
+        description="Relevance, for ordering this response's results only: higher is better. "
+        "Not comparable across queries."
+    )
+    match: str = Field(
+        description="The part of the memory that matched best (the whole memory if it is short)."
+    )
+
+
+class SearchResults(BaseModel):
+    data: list[SearchHit] = Field(description="Matching memories, most relevant first.")
+    mode: Literal["hybrid", "keyword"] = Field(
+        description="hybrid: matched by meaning and by keywords. keyword: matched by keywords "
+        "only, because semantic search was unavailable for this request."
+    )

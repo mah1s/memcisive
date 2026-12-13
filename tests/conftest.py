@@ -24,6 +24,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from mem_ai import db
+from mem_ai.memories.query import close_query_embedders
 from mem_ai.auth import get_client_store
 from mem_ai.main import create_app
 
@@ -226,6 +227,7 @@ def isolated_env(monkeypatch, signing_key, migrated_database):
     monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key))
     truncate_all(migrated_database)
     yield
+    close_query_embedders()
     db.close_pools()
 
 

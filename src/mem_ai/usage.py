@@ -1,4 +1,4 @@
-"""Per-client Bedrock usage reports (`memai usage`).
+"""Per-client Bedrock usage: recording it, and reports (`memai usage`).
 
 client_usage holds one row per client, UTC day, operation and model (migration
 0004). It has row-level security like memories, so the report reads each
@@ -8,9 +8,37 @@ client's rows while acting as that client.
 from dataclasses import dataclass
 from datetime import date
 
+from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
 from mem_ai.db import get_pool
+
+
+@dataclass(frozen=True)
+class Usage:
+    """Bedrock calls to add to a client's usage."""
+
+    model: str
+    requests: int
+    input_tokens: int
+    output_tokens: int = 0
+
+
+def record_usage(conn: Connection, client_id: str, operation: str, usage: Usage) -> None:
+    """Add to the client's totals for today (UTC). `conn` must be acting as the client."""
+    conn.execute(
+        """
+        INSERT INTO client_usage
+            (client_id, day, operation, model, requests, input_tokens, output_tokens)
+        VALUES (%s, (now() AT TIME ZONE 'utc')::date, %s, %s, %s, %s, %s)
+        ON CONFLICT (client_id, day, operation, model) DO UPDATE SET
+            requests = client_usage.requests + EXCLUDED.requests,
+            input_tokens = client_usage.input_tokens + EXCLUDED.input_tokens,
+            output_tokens = client_usage.output_tokens + EXCLUDED.output_tokens
+        """,
+        (client_id, operation, usage.model, usage.requests, usage.input_tokens,
+         usage.output_tokens),
+    )
 
 
 @dataclass(frozen=True)

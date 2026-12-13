@@ -51,3 +51,31 @@ def configuration(message="AccessDeniedException (HTTP 403): key expired") -> Em
 
 def rejected(message="ValidationException (HTTP 400): the text was rejected.") -> EmbeddingError:
     return EmbeddingError("input", message, 400)
+
+
+# Words that mean the same thing to ConceptEmbedder.
+CONCEPTS = {
+    "beverage": ["tea", "coffee", "drink", "drinks", "beverage", "beverages", "espresso"],
+    "sport": ["football", "tennis", "sport", "sports", "running", "hiking", "exercise"],
+    "travel": ["travel", "trip", "flight", "holiday", "vacation", "stockholm", "paris"],
+    "food": ["pasta", "pizza", "food", "eat", "eats", "meal", "dinner", "vegetarian"],
+}
+
+
+class ConceptEmbedder(FakeEmbedder):
+    """Vectors by meaning, crudely: texts sharing a concept (see CONCEPTS) point the
+    same way even with no words in common, like real embeddings of paraphrases."""
+
+    def embed(self, text: str) -> Embedding:
+        with self._lock:
+            self.calls.append(text)
+            error = self._errors.pop(0) if self._errors else None
+        if error is not None:
+            raise error
+        words = {w.strip(".,?!'\"").lower() for w in text.split()}
+        raw = [v * 0.05 for v in vector_for(text)]  # a little noise, so texts differ
+        for i, synonyms in enumerate(CONCEPTS.values()):
+            if words & set(synonyms):
+                raw[i] += 1.0
+        norm = math.sqrt(sum(v * v for v in raw))
+        return Embedding([v / norm for v in raw], len(text.split()))

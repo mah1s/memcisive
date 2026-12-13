@@ -79,6 +79,12 @@ def get_bedrock_api_key() -> str:
     return key
 
 
+def bedrock_api_key_configured() -> bool:
+    """Whether MEMAI_BEDROCK_API_KEY or its _FILE is set (not whether it is valid)."""
+    return any(os.getenv(name, "").strip()
+               for name in ("MEMAI_BEDROCK_API_KEY", "MEMAI_BEDROCK_API_KEY_FILE"))
+
+
 def get_bedrock_region() -> str:
     """AWS region whose Bedrock endpoint memai calls; text is processed there."""
     region = os.getenv("MEMAI_BEDROCK_REGION", "").strip().lower() or DEFAULT_BEDROCK_REGION

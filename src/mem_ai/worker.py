@@ -30,8 +30,9 @@ from psycopg_pool import PoolTimeout
 from mem_ai import db
 from mem_ai.config import get_database_url
 from mem_ai.embeddings import Embedder, EmbeddingError
-from mem_ai.memories.jobs import MAX_ATTEMPTS, EmbeddingJobs, Job, Usage, retry_delay, usage_of
+from mem_ai.memories.jobs import MAX_ATTEMPTS, EmbeddingJobs, Job, retry_delay, usage_of
 from mem_ai.memories.store import EMBEDDING_JOBS_CHANNEL
+from mem_ai.usage import Usage
 
 logger = logging.getLogger(__name__)
 

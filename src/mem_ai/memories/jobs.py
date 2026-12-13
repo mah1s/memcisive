@@ -24,7 +24,8 @@ from psycopg import Connection, errors
 from psycopg_pool import ConnectionPool
 
 from mem_ai.embeddings import Embedding
-from mem_ai.memories.store import EMBEDDING_JOBS_CHANNEL
+from mem_ai.memories.store import EMBEDDING_JOBS_CHANNEL, to_halfvec
+from mem_ai.usage import Usage, record_usage
 
 LEASE = timedelta(minutes=15)
 MAX_ATTEMPTS = 5
@@ -45,13 +46,6 @@ class Job:
 class Chunk:
     index: int
     content: str
-
-
-@dataclass(frozen=True)
-class Usage:
-    model: str
-    requests: int
-    input_tokens: int
 
 
 def retry_delay(attempt: int) -> timedelta:
@@ -156,7 +150,7 @@ class EmbeddingJobs:
                 "UPDATE memory_chunks SET embedding = %s::halfvec, embedding_model = %s "
                 "WHERE client_id = %s AND memory_id = %s AND chunk_index = %s",
                 [
-                    (_halfvec(vector), model, job.client_id, job.memory_id, chunk.index)
+                    (to_halfvec(vector), model, job.client_id, job.memory_id, chunk.index)
                     for chunk, vector in vectors
                 ],
             )
@@ -209,7 +203,7 @@ class EmbeddingJobs:
             with self._as_client(job.client_id) as conn:
                 done = write(conn)
                 if usage and usage.requests:
-                    _record_usage(conn, job.client_id, "embed", usage)
+                    record_usage(conn, job.client_id, "embed", usage)
                 return done
         except errors.ForeignKeyViolation:
             return False  # the client was deleted meanwhile, with its memories and usage
@@ -319,27 +313,8 @@ def _notify(conn: Connection) -> None:
     conn.execute("SELECT pg_notify(%s, '')", (EMBEDDING_JOBS_CHANNEL,))
 
 
-def _record_usage(conn: Connection, client_id: str, operation: str, usage: Usage) -> None:
-    conn.execute(
-        """
-        INSERT INTO client_usage (client_id, day, operation, model, requests, input_tokens)
-        VALUES (%s, (now() AT TIME ZONE 'utc')::date, %s, %s, %s, %s)
-        ON CONFLICT (client_id, day, operation, model) DO UPDATE SET
-            requests = client_usage.requests + EXCLUDED.requests,
-            input_tokens = client_usage.input_tokens + EXCLUDED.input_tokens
-        """,
-        (client_id, operation, usage.model, usage.requests, usage.input_tokens),
-    )
-
-
 def usage_of(model: str, embeddings: Sequence[tuple[Chunk, Embedding]]) -> Usage:
     return Usage(model, len(embeddings), sum(e.input_tokens for _, e in embeddings))
-
-
-def _halfvec(vector: Sequence[float] | str) -> str:
-    if isinstance(vector, str):  # already pgvector text, e.g. a reused vector
-        return vector
-    return "[" + ",".join(repr(float(v)) for v in vector) + "]"
 
 
 def _truncate(error: str) -> str:

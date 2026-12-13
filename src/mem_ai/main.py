@@ -8,6 +8,7 @@
     GET    /v1/memories            list memories                    (access token)
     GET    /v1/memories/{id}       get a memory                     (access token)
     DELETE /v1/memories/{id}       delete a memory                  (access token)
+    POST   /v1/memories/search     search memories                  (access token)
 
 Versioned endpoints live under /v1, so the API can change in a /v2 without
 breaking existing clients. /health, /ready and /.well-known stay at fixed paths.
@@ -32,6 +33,7 @@ from mem_ai.auth import (
 )
 from mem_ai.config import docs_enabled, get_token_ttl, token_strict_mode
 from mem_ai.errors import APIError, error_responses, install_error_handlers
+from mem_ai.memories.query import check_query_embedding, close_query_embedders
 from mem_ai.memories.routes import router as memories_router
 
 logger = logging.getLogger(__name__)
@@ -73,6 +75,7 @@ def ready() -> ReadyResponse:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     yield
+    close_query_embedders()
     db.close_pools()
 
 
@@ -112,6 +115,7 @@ def check_startup() -> None:
     token_strict_mode()
     db.check_schema()  # reachable and fully migrated
     db.check_role()  # row-level security applies to the role memai connects as
+    check_query_embedding()  # Bedrock settings for embedding search queries
     if not any(c.active for c in get_client_store().all()):
         raise RuntimeError("No active clients. Create one with: memai create-client <client-id>")
 

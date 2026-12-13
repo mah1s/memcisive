@@ -135,7 +135,8 @@ def test_chunks_store_1024_dimension_embeddings(memories, conn):
 
     with conn.transaction():
         as_client(conn, "alice")
-        conn.execute("SET LOCAL enable_seqscan = off")  # make the planner use HNSW
+        conn.execute("SET LOCAL enable_seqscan = off")  # make the planner use HNSW,
+        conn.execute("SET LOCAL enable_sort = off")  # not another index plus a sort
         rows = conn.execute(
             "SELECT memory_id FROM memory_chunks WHERE client_id = 'alice' "
             "ORDER BY embedding <=> %s::halfvec LIMIT 2",

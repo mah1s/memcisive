@@ -43,6 +43,7 @@ def test_memai_connects_as_a_normal_role(monkeypatch, store):
     assert not role.superuser and not role.bypass_rls
     assert db.role_problem(role) is None
     monkeypatch.setenv("MEMAI_ENV", "production")
+    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")  # search needs it in production
     store.create("agent")
     check_startup()  # no error
 

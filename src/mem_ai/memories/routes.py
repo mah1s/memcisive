@@ -4,6 +4,7 @@
     GET    /v1/memories        list memories, newest first      memory:read
     GET    /v1/memories/{id}   get one memory                   memory:read
     DELETE /v1/memories/{id}   delete a memory permanently      memory:write
+    POST   /v1/memories/search search by meaning and keywords   memory:read
 
 A memory of another client is indistinguishable from one that doesn't exist
 (404), so ids can't be probed.
@@ -18,6 +19,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
+from mem_ai import config
 from mem_ai.auth import Client, require_scope
 from mem_ai.errors import APIError, error_responses
 from mem_ai.memories.models import (
@@ -27,8 +29,11 @@ from mem_ai.memories.models import (
     Memory,
     MemoryCreate,
     MemoryList,
+    SearchRequest,
+    SearchResults,
     validate_metadata,
 )
+from mem_ai.memories.query import QueryEmbedder, get_query_embedder
 from mem_ai.memories.store import (
     IdempotencyConflict,
     MemoryStore,
@@ -42,6 +47,7 @@ router = APIRouter(tags=["memories"])
 Reader = Annotated[Client, Depends(require_scope("memory:read"))]
 Writer = Annotated[Client, Depends(require_scope("memory:write"))]
 Store = Annotated[MemoryStore, Depends(get_memory_store)]
+QueryEmbedding = Annotated[QueryEmbedder | None, Depends(get_query_embedder)]
 
 
 def _not_found() -> APIError:
@@ -211,3 +217,31 @@ def delete_memory(memory_id: UUID, client: Writer, store: Store) -> Response:
     if not store.delete(client.id, memory_id):
         raise _not_found()
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/memories/search", response_model=SearchResults,
+             responses=error_responses(401, 403, 422))
+def search_memories(
+    search: SearchRequest, client: Reader, store: Store, embedder: QueryEmbedding
+) -> SearchResults:
+    """The calling client's memories that best match `query`, most relevant first:
+    by meaning (semantic search) and by keywords, combined. Each result includes the
+    part of the memory that matched best. Requires the `memory:read` scope.
+
+    New memories are found by keywords at once and by meaning once embedded
+    (`status: ready`). If semantic search is unavailable, results come from keyword
+    matching alone and `mode` is `keyword`.
+    """
+    query_vector = embedder.embed(client.id, search.query) if embedder else None
+    results = store.search(
+        client.id,
+        search.query,
+        query_vector,
+        model=embedder.model if embedder else config.get_embedding_model(),
+        limit=search.limit,
+        metadata=search.metadata or None,
+    )
+    return SearchResults(
+        data=[{"memory": h.memory, "score": h.score, "match": h.match} for h in results.hits],
+        mode=results.mode,
+    )

@@ -30,7 +30,9 @@ from mem_ai import config
 # Must match memory_chunks.embedding (halfvec(1024), migration 0004).
 EMBEDDING_DIMENSIONS = 1024
 
-_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+# Workers can wait; a search request shouldn't, and falls back to keyword search.
+WORKER_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
+QUERY_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
 # Bedrock error types (x-amzn-ErrorType header) and how to treat them.
 _CONFIGURATION_ERRORS = {
     "AccessDeniedException",
@@ -80,6 +82,7 @@ class BedrockEmbedder:
         region: str,
         model: str,
         transport: httpx.BaseTransport | None = None,
+        timeout: httpx.Timeout = WORKER_TIMEOUT,
     ) -> None:
         self.model = model
         self.region = region
@@ -92,7 +95,7 @@ class BedrockEmbedder:
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             },
-            timeout=_TIMEOUT,
+            timeout=timeout,
             transport=transport,
             follow_redirects=False,
         )
@@ -172,13 +175,16 @@ def _error_from(response: httpx.Response) -> EmbeddingError:
     return EmbeddingError("configuration" if status < 500 else "transient", detail, status)
 
 
-def get_embedder(transport: httpx.BaseTransport | None = None) -> BedrockEmbedder:
+def get_embedder(
+    transport: httpx.BaseTransport | None = None, timeout: httpx.Timeout = WORKER_TIMEOUT
+) -> BedrockEmbedder:
     """An embedder configured from MEMAI_BEDROCK_* settings. Close it when done."""
     return BedrockEmbedder(
         api_key=config.get_bedrock_api_key(),
         region=config.get_bedrock_region(),
         model=config.get_embedding_model(),
         transport=transport,
+        timeout=timeout,
     )
 
 

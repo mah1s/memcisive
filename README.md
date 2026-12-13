@@ -29,7 +29,7 @@ memai runs as two separate, long-running services from the same installation:
 
 | Command | What it does | Needs |
 |---|---|---|
-| `memai serve` (or `memai`) | The HTTP API: stores memories and queues them for embedding. | database, signing key |
+| `memai serve` (or `memai`) | The HTTP API: stores memories and queues them for embedding. | database, signing key, Bedrock API key (to embed search queries) |
 | `memai worker` | Embeds queued memories with Amazon Bedrock, then marks them `ready`. Stops cleanly on Ctrl+C / `SIGTERM`, finishing the memories in hand. | database, Bedrock API key |
 | `memai bedrock check` | Embeds one test sentence to check the Bedrock key, region and model access. | Bedrock API key |
 
@@ -38,7 +38,7 @@ With Docker Compose, the worker can run as a service: see [Docker](#docker). Set
 Run both, as separate systemd services or containers. **The worker is never started by the API server**, so:
 
 - Without a running worker, new memories stay `"status": "pending"`: they are stored and can be listed, but they aren't embedded.
-- The API server doesn't need the Bedrock key; only workers do.
+- API servers and workers both call Bedrock: API servers to embed search queries, workers to embed memories. **Give each its own Bedrock API key**, so either can be rotated or revoked alone. Outside `MEMAI_ENV=development`, `memai serve` refuses to start without one; in development it starts, and search uses keyword matching only. If Bedrock fails during a search, results come from keyword matching instead of an error.
 - Each scales on its own. Any number of workers can run, on any machines; each memory is embedded by exactly one. `MEMAI_WORKER_CONCURRENCY` (default `4`) sets how many memories one worker embeds at the same time.
 
 The worker retries temporary Bedrock problems (throttling, outages) for about 40 minutes before marking a memory `failed`, and marks it `failed` at once if Bedrock rejects the text. If Bedrock refuses the API key or model access, no memory is marked failed: the worker logs the error and pauses for a minute, then tries again.
@@ -55,7 +55,7 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 | `MEMAI_TOKEN_TTL` | Access token lifetime in seconds, 60–86400. Default `900` (15 minutes). |
 | `MEMAI_TOKEN_STRICT` | `true` to reject tokens of disabled clients or revoked keys immediately. Default `false`. |
 | `MEMAI_TOKEN_ISSUER` / `MEMAI_TOKEN_AUDIENCE` | Token `iss` / `aud` claims. Default `memai` / `memai-api`. Must match on every server. |
-| `MEMAI_BEDROCK_API_KEY` / `MEMAI_BEDROCK_API_KEY_FILE` | **Required by `memai worker`.** Amazon Bedrock API key (AWS console: Amazon Bedrock > API keys), or a path to a file containing it. Keys expire: rotate them before they do. |
+| `MEMAI_BEDROCK_API_KEY` / `MEMAI_BEDROCK_API_KEY_FILE` | **Required by `memai worker`, and by `memai serve` outside development.** Use a different key for API servers and workers. Amazon Bedrock API key (AWS console: Amazon Bedrock > API keys), or a path to a file containing it. Keys expire: rotate them before they do. |
 | `MEMAI_BEDROCK_REGION` | AWS region whose Bedrock memai calls; memory text is processed there. Default `eu-north-1` (Stockholm). |
 | `MEMAI_EMBEDDING_MODEL` | Embedding model. Default `amazon.titan-embed-text-v2:0` (Amazon Titan Text Embeddings V2, the only supported family). |
 | `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
@@ -142,6 +142,7 @@ API endpoints are versioned under `/v1`. `/health`, `/ready` and `/.well-known/j
 | GET | `/v1/memories` | access token, `memory:read` | List the client's memories, newest first: `{"data": […], "next_cursor": "…"}`. Query: `limit` (1–100, default 20), `cursor`, `metadata`. |
 | GET | `/v1/memories/{id}` | access token, `memory:read` | Get one memory. |
 | DELETE | `/v1/memories/{id}` | access token, `memory:write` | Delete a memory **permanently**. Returns `204`. |
+| POST | `/v1/memories/search` | access token, `memory:read` | Search the client's memories by meaning and keywords. Body: `{"query": "…", "limit": 10, "metadata": {…}}`. |
 
 Clients only ever see their own memories: another client's memory returns `404`, exactly like one that doesn't exist.
 
@@ -162,6 +163,20 @@ curl -X POST localhost:8282/v1/memories -H "Authorization: Bearer $ACCESS_TOKEN"
 | No header | `201`: every request stores a new memory. |
 
 Keys are 1–255 visible ASCII characters (no spaces), scoped to the client, and kept as long as the memory exists.
+
+**Searching.** `POST /v1/memories/search` finds the client's memories that best match a question or a few words, most relevant first:
+
+```sh
+curl -X POST localhost:8282/v1/memories/search -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"query": "Is the user allergic to anything?", "limit": 5}'
+# → 200 {"data": [{"memory": {…}, "score": 0.0325, "match": "The user is allergic to peanuts."}], "mode": "hybrid"}
+```
+
+- Matches **by meaning** (semantic search, so "peanut allergy" finds "can't eat nuts") **and by keywords** (any of the query's words, in any form: "allergy" matches "allergic"), combined into one ranking.
+- `query`: 1–1,000 characters of English. `limit`: 1–50, default 10. `metadata`: only memories whose metadata contains this object, as in listing.
+- `match` is the part of the memory that matched best (long memories are searched in parts); `score` orders this response's results and isn't comparable across searches.
+- New memories are found by keywords immediately, and by meaning once embedded (`status: ready`).
+- `mode` is `hybrid` normally. It is `keyword` when semantic search was unavailable for that request (Bedrock slow or failing, or no Bedrock key in development): results then come from keyword matching only, rather than an error.
 
 **Listing.** Pass each response's `next_cursor` as `cursor` to get the next page, until it is `null`. Pages stay consistent while memories are being added. `metadata` filters by JSON containment, URL-encoded: `metadata={"source":"chat"}` matches memories whose metadata includes `"source": "chat"`, whatever else they contain.
 
@@ -202,7 +217,7 @@ Authentication is checked before the request body, so unauthenticated callers ge
 **Bedrock API key.**
 
 1. In the AWS console, open Amazon Bedrock in your region, make sure the account can use Titan Text Embeddings V2, and create an API key (Amazon Bedrock > API keys).
-2. Give it to workers as `MEMAI_BEDROCK_API_KEY`, or better, as a file via `MEMAI_BEDROCK_API_KEY_FILE`. API servers don't need it.
+2. Give it to workers as `MEMAI_BEDROCK_API_KEY`, or better, as a file via `MEMAI_BEDROCK_API_KEY_FILE`. Create a second key the same way for API servers, which embed search queries.
 3. Check it: `uv run memai bedrock check` embeds one test sentence and shows the region, model and response time.
 
 **Bedrock API keys expire.** Create the new key, update the secret, and restart the workers before the old one expires. If a key stops working, no memory is lost or marked failed. Workers log the error, pause, and retry each minute until the key is fixed; memories wait as `pending`.
