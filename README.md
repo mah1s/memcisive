@@ -58,7 +58,7 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 | `MEMAI_TOKEN_STRICT` | `true` to reject tokens of disabled clients or revoked keys immediately. Default `false`. |
 | `MEMAI_TOKEN_ISSUER` / `MEMAI_TOKEN_AUDIENCE` | Token `iss` / `aud` claims. Default `memai` / `memai-api`. Must match on every server. |
 | `MEMAI_BEDROCK_API_KEY` / `MEMAI_BEDROCK_API_KEY_FILE` | **Required by `memai worker`, and by `memai serve` outside development.** Use a different key for API servers and workers. Amazon Bedrock API key (AWS console: Amazon Bedrock > API keys), or a path to a file containing it. Keys expire: rotate them before they do. |
-| `MEMAI_BEDROCK_REGION` | AWS region whose Bedrock memai calls; memory text is processed there. Default `eu-north-1` (Stockholm). |
+| `MEMAI_BEDROCK_REGION` | AWS region whose Bedrock memai calls; memory text is processed there. Default `us-east-1` (N. Virginia). |
 | `MEMAI_EMBEDDING_MODEL` | Embedding model. Default `amazon.titan-embed-text-v2:0` (Amazon Titan Text Embeddings V2, the only supported family). |
 | `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
 
@@ -214,7 +214,7 @@ Authentication is checked before the request body, so unauthenticated callers ge
 
 ## Embeddings
 
-`memai worker` turns each memory's text into vectors with **Amazon Titan Text Embeddings V2** on Amazon Bedrock (1024 dimensions), for search. Requests go to the region in `MEMAI_BEDROCK_REGION`, default `eu-north-1` (Stockholm), and memory text is processed only there.
+`memai worker` turns each memory's text into vectors with **Amazon Titan Text Embeddings V2** on Amazon Bedrock (1024 dimensions), for search. Requests go to the region in `MEMAI_BEDROCK_REGION`, default `us-east-1` (N. Virginia), and memory text is processed only there.
 
 **Bedrock API key.**
 

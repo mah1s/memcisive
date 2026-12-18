@@ -60,7 +60,7 @@ def get_db_pool_size() -> int:
 
 # ---- Amazon Bedrock ----------------------------------------------------------
 
-DEFAULT_BEDROCK_REGION = "eu-north-1"  # Stockholm
+DEFAULT_BEDROCK_REGION = "us-east-1"  # N. Virginia
 DEFAULT_EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0"
 # Request/response format the embedder speaks; other models need other code.
 SUPPORTED_EMBEDDING_MODEL_PREFIX = "amazon.titan-embed-text-v2"
@@ -89,7 +89,7 @@ def get_bedrock_region() -> str:
     """AWS region whose Bedrock endpoint memai calls; text is processed there."""
     region = os.getenv("MEMAI_BEDROCK_REGION", "").strip().lower() or DEFAULT_BEDROCK_REGION
     if not _REGION_PATTERN.fullmatch(region):
-        raise RuntimeError(f"MEMAI_BEDROCK_REGION must be an AWS region like eu-north-1; got {region!r}.")
+        raise RuntimeError(f"MEMAI_BEDROCK_REGION must be an AWS region like us-east-1; got {region!r}.")
     return region
 
 

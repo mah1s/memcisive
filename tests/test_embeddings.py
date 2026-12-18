@@ -184,10 +184,10 @@ def test_api_key_never_appears_in_errors():
 # ---- settings -----------------------------------------------------------------------
 
 
-def test_defaults_are_stockholm_and_titan_v2(monkeypatch):
+def test_defaults_are_us_east_1_and_titan_v2(monkeypatch):
     monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", API_KEY)
     with get_embedder() as e:
-        assert (e.region, e.model) == ("eu-north-1", "amazon.titan-embed-text-v2:0")
+        assert (e.region, e.model) == ("us-east-1", "amazon.titan-embed-text-v2:0")
 
 
 def test_api_key_is_required():
@@ -238,7 +238,7 @@ def test_bedrock_check_reports_success(mock_bedrock, capsys):
     mock_bedrock(titan_ok(tokens=11))
     assert run(["bedrock", "check"]) == 0
     out = capsys.readouterr().out
-    assert "eu-north-1" in out and MODEL in out
+    assert "us-east-1" in out and MODEL in out
     assert "1024 dimensions" in out and "tokens   11" in out
     assert API_KEY not in out
 

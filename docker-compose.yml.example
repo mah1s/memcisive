@@ -28,7 +28,7 @@ x-memai: &memai
   environment: &memai-env
     MEMAI_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
     MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
-    MEMAI_BEDROCK_REGION: eu-north-1
+    MEMAI_BEDROCK_REGION: us-east-1
 
 services:
   postgres:
