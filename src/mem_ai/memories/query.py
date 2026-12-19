@@ -27,6 +27,7 @@ from psycopg_pool import ConnectionPool
 
 from mem_ai import config, db
 from mem_ai.embeddings import QUERY_TIMEOUT, BedrockEmbedder, Embedder, EmbeddingError, get_embedder
+from mem_ai.logs import throttled
 from mem_ai.memories.store import SearchHit
 from mem_ai.rerank import Ranking, Reranker, RerankError, get_process_reranker
 from mem_ai.usage import Usage, record_usage
@@ -49,8 +50,10 @@ class QueryEmbedder:
         try:
             embedding = self._embedder.embed(text)
         except EmbeddingError as exc:
-            log = logger.error if exc.kind == "configuration" else logger.warning
-            log("Search query of %s not embedded, using keyword search only: %s", client_id, exc)
+            throttled(logger, logging.ERROR if exc.kind == "configuration" else logging.WARNING,
+                      f"query-embedding-{exc.kind}",
+                      "Search query of %s not embedded, using keyword search only: %s",
+                      client_id, exc)
             return None
 
         record_usage_for(self._pool, client_id, "search",
@@ -76,8 +79,9 @@ class QueryReranker:
         try:
             ranking = self._reranker.rerank(query, [hit.match for hit in hits], top_n=limit)
         except RerankError as exc:
-            log = logger.error if exc.kind == "configuration" else logger.warning
-            log("Search results of %s not reranked: %s", client_id, exc)
+            throttled(logger, logging.ERROR if exc.kind == "configuration" else logging.WARNING,
+                      f"rerank-{exc.kind}", "Search results of %s not reranked: %s",
+                      client_id, exc)
             return None
         if ranking.search_units:
             record_usage_for(self._pool, client_id, "rerank", ranking.usage(self.model))

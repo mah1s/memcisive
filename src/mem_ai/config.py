@@ -262,3 +262,26 @@ def get_signing_key_pem() -> str | None:
 def get_previous_signing_keys_pem() -> str | None:
     """PEM key(s), private or public, still accepted for tokens signed before a rotation."""
     return _read_secret("MEMAI_PREVIOUS_SIGNING_KEYS")
+
+
+LOG_FORMATS = ("json", "text")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+def get_log_format() -> str:
+    """MEMAI_LOG_FORMAT: json or text; default text in development, json otherwise."""
+    raw = os.getenv("MEMAI_LOG_FORMAT", "").strip().lower()
+    if not raw:
+        return "text" if get_env() == "development" else "json"
+    if raw not in LOG_FORMATS:
+        raise RuntimeError(f"MEMAI_LOG_FORMAT must be json or text; got {raw!r}.")
+    return raw
+
+
+def get_log_level() -> str:
+    """MEMAI_LOG_LEVEL: DEBUG, INFO (default), WARNING or ERROR."""
+    raw = os.getenv("MEMAI_LOG_LEVEL", "").strip().upper() or "INFO"
+    if raw not in LOG_LEVELS:
+        raise RuntimeError(
+            f"MEMAI_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}; got {raw!r}.")
+    return raw

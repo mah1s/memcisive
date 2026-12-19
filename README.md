@@ -67,6 +67,8 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 | `MEMAI_LLM_MODEL` | LLM for condensing (Anthropic API model id). Default `claude-haiku-5-5`. |
 | `MEMAI_LLM_INFERENCE_GEO` | Where Anthropic may process condensing requests. Unset (default): anywhere. `us`: in the US only, at a higher price. |
 | `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
+| `MEMAI_LOG_FORMAT` | `json` (one JSON object per line, for log collectors) or `text`. Default `text` in development, `json` otherwise. See [Logs](#logs). |
+| `MEMAI_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARNING` or `ERROR`. |
 
 Real environment variables take precedence over `.env`.
 
@@ -237,6 +239,19 @@ Every error response has the same shape:
 | 503 | `service_unavailable` | Database unreachable. Includes `Retry-After`. |
 
 Authentication is checked before the request body, so unauthenticated callers get `401`, never `422`.
+
+## Logs
+
+`memai serve` and `memai worker` log to stderr, as JSON lines in production (`MEMAI_LOG_FORMAT`):
+
+```json
+{"time": "2026-12-19T14:08:24.082+00:00", "level": "INFO", "logger": "mem_ai.access", "message": "GET /v1/memories 200 7.0 ms", "request_id": "live-1", "method": "GET", "route": "/v1/memories", "status": 200, "duration_ms": 7.0, "client_id": "alice"}
+```
+
+- **Request ids.** Every response has an `X-Request-ID` header. Send your own (1–128 characters: letters, digits, `.` `_` `:` `-`) to follow a request through your logs and memai's; otherwise memai makes one. Every line logged while handling the request carries it as `request_id`.
+- **One access line per request** (`mem_ai.access`): method, route as a template (`/v1/memories/{memory_id}`, never the id or query string), status, duration and calling client. `/health` and `/ready` are logged only at `DEBUG`.
+- **Never logged:** request and response bodies, search queries, memory text, condensed contexts, keys and tokens.
+- A failure that repeats on every request (e.g. an expired Bedrock key) is logged once a minute, with a count of the repeats left out.
 
 ## Embeddings
 

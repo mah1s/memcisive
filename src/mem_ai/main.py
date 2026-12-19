@@ -9,6 +9,7 @@
     GET    /v1/memories/{id}       get a memory                     (access token)
     DELETE /v1/memories/{id}       delete a memory                  (access token)
     POST   /v1/memories/search     search memories                  (access token)
+    POST   /v1/memories/context    condensed context for a query    (access token)
 
 Versioned endpoints live under /v1, so the API can change in a /v2 without
 breaking existing clients. /health, /ready and /.well-known stay at fixed paths.
@@ -23,7 +24,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
 from pydantic import BaseModel
 
-from mem_ai import db
+from mem_ai import db, logs
 from mem_ai.auth import (
     get_client_store,
     get_keyring,
@@ -38,6 +39,7 @@ from mem_ai.config import (
     token_strict_mode,
 )
 from mem_ai.errors import APIError, error_responses, install_error_handlers
+from mem_ai.logs import RequestLogMiddleware, throttled
 from mem_ai.memories.query import check_query_embedding, close_query_embedders
 from mem_ai.memories.routes import router as memories_router
 from mem_ai.llm import check_llm_settings, close_process_llms
@@ -74,7 +76,7 @@ def ready() -> ReadyResponse:
     try:
         db.ping()
     except Exception as exc:  # any failure means "not ready"
-        logger.warning("Readiness check failed: %s", exc)
+        throttled(logger, logging.WARNING, "readiness", "Readiness check failed: %s", exc)
         raise APIError(503, "service_unavailable", "Database is not reachable.") from None
     return ReadyResponse()
 
@@ -99,6 +101,7 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
+    app.add_middleware(RequestLogMiddleware)  # request ids and access lines
 
     # Protected endpoints: every route added here requires a valid access token.
     protected = APIRouter(dependencies=[Depends(require_client)])
@@ -138,5 +141,7 @@ def check_startup() -> None:
 
 
 def serve(host: str = "127.0.0.1", port: int = 8282) -> None:
+    logs.configure()  # first, so startup problems are logged in the configured format
     check_startup()
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    # log_config=None: uvicorn's loggers go to ours; its access log is replaced by mem_ai.access.
+    uvicorn.run(app, host=host, port=port, log_config=None, access_log=False)

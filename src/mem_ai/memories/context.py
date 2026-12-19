@@ -45,6 +45,7 @@ from psycopg_pool import ConnectionPool
 
 from mem_ai import db
 from mem_ai.llm import LLM, LLMError, get_process_llm
+from mem_ai.logs import throttled
 from mem_ai.memories.query import record_usage_for
 from mem_ai.memories.store import SearchHit
 
@@ -135,8 +136,8 @@ class Condenser:
                 schema=ANSWER_SCHEMA,
             )
         except LLMError as exc:
-            log = logger.error if exc.kind == "configuration" else logger.warning
-            log("Memories of %s not condensed: %s", client_id, exc)
+            throttled(logger, logging.ERROR if exc.kind == "configuration" else logging.WARNING,
+                      f"condense-{exc.kind}", "Memories of %s not condensed: %s", client_id, exc)
             return uncondensed(hits, max_tokens)
 
         record_usage_for(self._pool, client_id, "condense", completion.usage(self.model))

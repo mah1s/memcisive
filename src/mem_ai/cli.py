@@ -51,6 +51,8 @@ from mem_ai.embeddings import EmbeddingError, check, get_embedder
 from mem_ai.llm import LLMError, get_llm
 from mem_ai.rerank import RerankError, get_reranker
 
+logger = logging.getLogger(__name__)
+
 
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memai", description="Memory for AI agents.")
@@ -264,20 +266,18 @@ def _run_worker(concurrency: int | None) -> int:
     if not 1 <= concurrency <= 32:
         raise ValueError(f"--concurrency must be between 1 and 32; got {concurrency}.")
     embedder = get_embedder()  # Bedrock settings first: no need to wait for the database
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx2").setLevel(logging.WARNING)  # not one line per Bedrock call
+    from mem_ai import logs
+
+    logs.configure()  # MEMAI_LOG_FORMAT / MEMAI_LOG_LEVEL
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     with embedder:
         check_startup()
-        print(
-            f"memai worker: {embedder.model} in {embedder.region}, concurrency {concurrency}. "
-            "Ctrl+C to stop.",
-            flush=True,
-        )
+        logger.info("memai worker started: %s in %s, concurrency %d. Ctrl+C to stop.",
+                    embedder.model, embedder.region, concurrency)
         Worker(get_embedding_jobs(), embedder, concurrency).run(stop)
-    print("memai worker stopped.")
+    logger.info("memai worker stopped.")
     return 0
 
 

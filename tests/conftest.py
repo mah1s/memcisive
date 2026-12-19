@@ -12,6 +12,7 @@ database; tests that need one are skipped without it.
 Every table is emptied before each test, so tests never see each other's data.
 """
 
+import logging
 import os
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -23,7 +24,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from mem_ai import db
+from mem_ai import db, logs
 from mem_ai.llm import close_process_llms
 from mem_ai.memories.query import close_query_embedders
 from mem_ai.rerank import close_process_rerankers
@@ -38,6 +39,8 @@ TEST_APP_DB = "memai_test"
 # config.py loads .env at import time. Clear memai settings so a developer's
 # real .env (a real database or signing key) never leaks into tests.
 _MEMAI_VARS = (
+    "MEMAI_LOG_FORMAT",
+    "MEMAI_LOG_LEVEL",
     "MEMAI_DATABASE_URL",
     "MEMAI_DATABASE_URL_FILE",
     "MEMAI_DB_POOL_SIZE",
@@ -233,7 +236,11 @@ def isolated_env(monkeypatch, signing_key, migrated_database):
     monkeypatch.setenv("MEMAI_ENV", "development")
     monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key))
     truncate_all(migrated_database)
+    logs.reset_throttle()  # a warning throttled in one test must not hide it in the next
+    root_level = logging.getLogger().level
     yield
+    logs.remove_handlers()
+    logging.getLogger().setLevel(root_level)
     close_query_embedders()
     close_process_rerankers()
     close_process_llms()

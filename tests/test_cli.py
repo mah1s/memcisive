@@ -87,7 +87,7 @@ def test_serve_starts_without_clients(monkeypatch, caplog):
     monkeypatch.setattr("mem_ai.main.uvicorn.run", lambda app, **kw: started.append(kw))
     with caplog.at_level("WARNING", logger="mem_ai.main"):
         assert run([]) == 0
-    assert started == [{"host": "127.0.0.1", "port": 8282, "log_level": "info"}]
+    assert started == [{"host": "127.0.0.1", "port": 8282, "log_config": None, "access_log": False}]
     assert "No active clients yet" in caplog.text
 
 
