@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from mem_ai import db, logs
+from mem_ai.breaker import reset_breakers
 from mem_ai.llm import close_process_llms
 from mem_ai.memories.query import close_query_embedders
 from mem_ai.rerank import close_process_rerankers
@@ -239,6 +240,7 @@ def isolated_env(monkeypatch, signing_key, migrated_database):
     monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key))
     truncate_all(migrated_database)
     logs.reset_throttle()  # a warning throttled in one test must not hide it in the next
+    reset_breakers()  # nor an open breaker skip calls in the next
     root_level = logging.getLogger().level
     yield
     logs.remove_handlers()

@@ -208,7 +208,7 @@ curl -X POST localhost:8282/v1/memories/context -H "Authorization: Bearer $ACCES
   - `sources` can only name the client's own memories that were found. An answer citing none of them is dropped (empty context), and one that repeats the LLM's instructions is rejected.
   - On the built-in evaluation set (`memai eval --context`), the LLM followed none of 8 planted injections.
 - If the LLM is unavailable or its answer is unusable (error, refusal, cut off, rejected), `condensed` is `false` and `context` is the best-matching memories themselves, one per line (`- …`), cut to the budget, invisible characters removed but otherwise verbatim. Also in development without an Anthropic key.
-- Usually takes 1–3 seconds. Each condensed context adds one `condense` request, with the LLM's input and output tokens, to the client's usage. Memory text is sent to Anthropic for this (see `MEMAI_ANTHROPIC_API_KEY`).
+- Usually takes 1–3 seconds, at most about 15: the LLM gets the time search left of a 15-second budget, and if it doesn't answer in time the response is the fallback above. Each condensed context adds one `condense` request, with the LLM's input and output tokens, to the client's usage. Memory text is sent to Anthropic for this (see `MEMAI_ANTHROPIC_API_KEY`).
 
 **Listing.** Pass each response's `next_cursor` as `cursor` to get the next page, until it is `null`. Pages stay consistent while memories are being added. `metadata` filters by JSON containment, URL-encoded: `metadata={"source":"chat"}` matches memories whose metadata includes `"source": "chat"`, whatever else they contain.
 
@@ -264,8 +264,9 @@ With `MEMAI_METRICS_PORT` set, `memai serve` and `memai worker` serve Prometheus
 | `memai_http_requests_total{method, route, status}`, `memai_http_request_duration_seconds{method, route}` | API requests and their duration; `route` is a template such as `/v1/memories/{memory_id}`. |
 | `memai_http_requests_in_progress` | Requests being handled now. |
 | `memai_searches_total{endpoint, mode, rerank}` | Searches (also those behind `/context`). `mode="keyword"`: the query couldn't be embedded. `rerank="fallback"`: reranking was requested but failed or is unavailable. |
-| `memai_contexts_total{outcome, reason}` | `/context` results: `condensed`, `empty` (`no_hits`, `nothing_relevant`, `uncited`) or `uncondensed` (`llm_error`, `stopped`, `bad_answer`, `repeats_instructions`, `no_llm`). |
+| `memai_contexts_total{outcome, reason}` | `/context` results: `condensed`, `empty` (`no_hits`, `nothing_relevant`, `uncited`) or `uncondensed` (`llm_error`, `breaker_open`, `deadline`, `stopped`, `bad_answer`, `repeats_instructions`, `no_llm`). |
 | `memai_outside_call_duration_seconds{service, outcome}` | Calls to `bedrock_embed`, `bedrock_rerank` and `anthropic`, with outcome `ok`, `transient`, `configuration` or `input`. |
+| `memai_breaker_state{service}`, `memai_outside_calls_skipped_total{service}` | API server's circuit breakers (see [When Bedrock or the LLM fails](#when-bedrock-or-the-llm-fails)): 0 closed, 1 open, 2 half-open; calls skipped while open. |
 | `memai_usage_requests_total{operation, model}`, `memai_usage_tokens_total{operation, model, direction}` | What is billed, as recorded for `memai usage`. |
 | `memai_worker_jobs_total{outcome}`, `memai_worker_chunks_total{source}`, `memai_worker_paused` | Worker: memories `ready`, `retry`, `failed`, `paused`, `lost`, `gone`; chunks `embedded` or `reused`; 1 while paused because Bedrock refused the key. |
 | `memai_embedding_queue_jobs{state}`, `memai_embedding_queue_oldest_unclaimed_seconds`, `memai_embedding_queue_up` | The queue, read from the database at scrape time (cached 10 s). Every instance reports the same queue: use `max()`. |
@@ -277,8 +278,21 @@ A metric of the other role (e.g. `memai_worker_paused` on an API server) is repo
 - `max(memai_embedding_queue_oldest_unclaimed_seconds) > 300`: memories wait for embedding; is a worker running?
 - `max(memai_worker_paused) == 1`: Bedrock refuses the worker's key or model.
 - `rate(memai_outside_call_duration_seconds_count{outcome="configuration"}[5m]) > 0`: a key expired or lost model access.
+- `max(memai_breaker_state) >= 1` for minutes: an outside service keeps failing; requests are answered with fallbacks.
 - A rising share of `memai_searches_total{mode="keyword"}`, `{rerank="fallback"}` or `memai_contexts_total{outcome="uncondensed"}`: searches and contexts are degraded (Bedrock or LLM failing or throttled).
 - `memai_db_pool_requests_waiting > 0` for minutes: the database pool is too small for the load.
+
+## When Bedrock or the LLM fails
+
+Requests never fail because an outside service does; they get a fallback instead, and say so:
+
+| Failing | Search and `/context` |
+|---|---|
+| Query embedding (Bedrock) | Found by keywords: `mode: "keyword"`. |
+| Reranking (Bedrock) | Search's order: `reranked: false`. |
+| The LLM (Anthropic API) | `/context` returns the best memories themselves: `condensed: false`. |
+
+Each API server has a **circuit breaker** per service. After 5 failures in a row (timeouts, connection errors, throttling, server errors, or a refused key; not a rejected query), it stops calling that service for 30 seconds, so requests get the fallback at once instead of each waiting for a timeout (up to 15 s for the LLM). Then one request tries again: if it succeeds, calls resume. Breakers are per process: each API server finds out for itself. Opening, skipping and closing are logged (skips once a minute) and measured (`memai_breaker_state`). The worker has no breaker: it pauses when Bedrock refuses its key and retries each memory with backoff.
 
 ## Embeddings
 

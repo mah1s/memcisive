@@ -19,6 +19,8 @@ API server:
 Both:
 - memai_outside_call_duration_seconds{service, outcome}: bedrock_embed,
   bedrock_rerank, anthropic; outcome ok, transient, configuration or input
+- memai_breaker_state{service} (API server: 0 closed, 1 open, 2 half-open) and
+  memai_outside_calls_skipped_total{service}: see mem_ai.breaker
 - memai_usage_requests_total / memai_usage_tokens_total{operation, model[, direction]}:
   what is billed, as recorded in the usage table
 - memai_embedding_queue_jobs{state}, memai_embedding_queue_oldest_unclaimed_seconds,
@@ -67,6 +69,13 @@ contexts = Counter("memai_contexts_total", "Context requests by outcome.",
 outside_calls = Histogram("memai_outside_call_duration_seconds",
                           "Calls to Bedrock and the LLM, by outcome.",
                           ["service", "outcome"], buckets=BUCKETS)
+
+breaker_state = Gauge("memai_breaker_state",
+                      "Circuit breaker per outside service: 0 closed, 1 open, 2 half-open.",
+                      ["service"])
+outside_calls_skipped = Counter("memai_outside_calls_skipped_total",
+                                "Calls skipped because the service's breaker was open.",
+                                ["service"])
 
 usage_requests = Counter("memai_usage_requests_total", "Billed requests recorded.",
                          ["operation", "model"])

@@ -14,6 +14,7 @@ A memory of another client is indistinguishable from one that doesn't exist
 import base64
 import binascii
 import json
+import time
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -64,6 +65,8 @@ Condensing = Annotated[Condenser | None, Depends(get_condenser)]
 # Memories search hands to the reranker: as many as a request may return. Up to
 # 100 cost one Cohere search unit.
 RERANK_CANDIDATES = 50
+# /context answers within about this many seconds: the LLM gets what search left.
+CONTEXT_DEADLINE_SECONDS = 15.0
 
 
 def _not_found() -> APIError:
@@ -278,10 +281,12 @@ def memory_context(
     `condensed` is false and the context is the best-matching memories themselves,
     trimmed to the budget.
     """
+    deadline = time.monotonic() + CONTEXT_DEADLINE_SECONDS
     hits, mode, reranked = _find("context", client.id, request.query, request.limit,
                                  request.metadata, request.rerank, store, embedder, reranker)
     if condenser is not None:
-        context = condenser.condense(client.id, request.query, hits, request.max_tokens)
+        context = condenser.condense(client.id, request.query, hits, request.max_tokens,
+                                     deadline)
     else:
         context = uncondensed(hits, request.max_tokens, "no_llm")
     outcome = ("uncondensed" if not context.condensed
