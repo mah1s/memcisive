@@ -27,7 +27,7 @@ from datetime import timedelta
 import psycopg
 from psycopg_pool import PoolTimeout
 
-from mem_ai import db
+from mem_ai import db, metrics
 from mem_ai.config import get_database_url
 from mem_ai.embeddings import Embedder, EmbeddingError
 from mem_ai.memories.jobs import MAX_ATTEMPTS, EmbeddingJobs, Job, retry_delay, usage_of
@@ -55,6 +55,7 @@ class Worker:
         self.poll_interval = poll_interval
         self._paused_until = 0.0  # time.monotonic() value
         self._lock = threading.Lock()
+        metrics.worker_paused.set_function(lambda: float(self._pause_remaining() > 0))
 
     # ---- one job --------------------------------------------------------
 
@@ -92,6 +93,8 @@ class Worker:
                 case _:
                     return self._retry_or_fail(job, str(exc), usage)
 
+        metrics.worker_chunks.labels("embedded").inc(len(done))
+        metrics.worker_chunks.labels("reused").inc(len(vectors) - len(done))
         if not self.jobs.complete(job, model, vectors, usage_of(model, done)):
             logger.info("Memory %s: lease lost, result discarded", job.memory_id)
             return "lost"
@@ -116,6 +119,11 @@ class Worker:
 
     def _process_safely(self, job: Job) -> str:
         """process(), for the thread pool: an unexpected error must not kill the worker."""
+        outcome = self._process_or_recover(job)
+        metrics.worker_jobs.labels(outcome).inc()
+        return outcome
+
+    def _process_or_recover(self, job: Job) -> str:
         try:
             return self.process(job)
         except Exception as exc:

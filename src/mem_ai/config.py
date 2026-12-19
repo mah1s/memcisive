@@ -285,3 +285,23 @@ def get_log_level() -> str:
         raise RuntimeError(
             f"MEMAI_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}; got {raw!r}.")
     return raw
+
+
+def get_metrics_port() -> int | None:
+    """MEMAI_METRICS_PORT: where to serve Prometheus metrics; None (unset) = off."""
+    raw = os.getenv("MEMAI_METRICS_PORT", "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise RuntimeError(f"MEMAI_METRICS_PORT must be a port number (1-65535); got {raw!r}.")
+    return port
+
+
+def get_metrics_host() -> str:
+    """MEMAI_METRICS_HOST: address the metrics listener binds to. Default 127.0.0.1
+    (this machine only); 0.0.0.0 inside a container, on a private network."""
+    return os.getenv("MEMAI_METRICS_HOST", "").strip() or "127.0.0.1"

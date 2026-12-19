@@ -69,6 +69,8 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 | `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
 | `MEMAI_LOG_FORMAT` | `json` (one JSON object per line, for log collectors) or `text`. Default `text` in development, `json` otherwise. See [Logs](#logs). |
 | `MEMAI_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARNING` or `ERROR`. |
+| `MEMAI_METRICS_PORT` | Serve Prometheus metrics on this port (separate from the API). Unset (default): off. See [Metrics](#metrics). |
+| `MEMAI_METRICS_HOST` | Address the metrics listener binds to. Default `127.0.0.1` (this machine only); `0.0.0.0` in a container whose port isn't published. |
 
 Real environment variables take precedence over `.env`.
 
@@ -252,6 +254,31 @@ Authentication is checked before the request body, so unauthenticated callers ge
 - **One access line per request** (`mem_ai.access`): method, route as a template (`/v1/memories/{memory_id}`, never the id or query string), status, duration and calling client. `/health` and `/ready` are logged only at `DEBUG`.
 - **Never logged:** request and response bodies, search queries, memory text, condensed contexts, keys and tokens.
 - A failure that repeats on every request (e.g. an expired Bedrock key) is logged once a minute, with a count of the repeats left out.
+
+## Metrics
+
+With `MEMAI_METRICS_PORT` set, `memai serve` and `memai worker` serve Prometheus metrics at `http://<host>:<port>/metrics`, on a listener of their own, never the API port. Metrics need no token, so keep the port internal: the compose example serves them on port 9464 inside the compose network without publishing it. Labels never contain client ids, queries or memory text (per-client figures: `memai usage`).
+
+| Metric | What |
+|---|---|
+| `memai_http_requests_total{method, route, status}`, `memai_http_request_duration_seconds{method, route}` | API requests and their duration; `route` is a template such as `/v1/memories/{memory_id}`. |
+| `memai_http_requests_in_progress` | Requests being handled now. |
+| `memai_searches_total{endpoint, mode, rerank}` | Searches (also those behind `/context`). `mode="keyword"`: the query couldn't be embedded. `rerank="fallback"`: reranking was requested but failed or is unavailable. |
+| `memai_contexts_total{outcome, reason}` | `/context` results: `condensed`, `empty` (`no_hits`, `nothing_relevant`, `uncited`) or `uncondensed` (`llm_error`, `stopped`, `bad_answer`, `repeats_instructions`, `no_llm`). |
+| `memai_outside_call_duration_seconds{service, outcome}` | Calls to `bedrock_embed`, `bedrock_rerank` and `anthropic`, with outcome `ok`, `transient`, `configuration` or `input`. |
+| `memai_usage_requests_total{operation, model}`, `memai_usage_tokens_total{operation, model, direction}` | What is billed, as recorded for `memai usage`. |
+| `memai_worker_jobs_total{outcome}`, `memai_worker_chunks_total{source}`, `memai_worker_paused` | Worker: memories `ready`, `retry`, `failed`, `paused`, `lost`, `gone`; chunks `embedded` or `reused`; 1 while paused because Bedrock refused the key. |
+| `memai_embedding_queue_jobs{state}`, `memai_embedding_queue_oldest_unclaimed_seconds`, `memai_embedding_queue_up` | The queue, read from the database at scrape time (cached 10 s). Every instance reports the same queue: use `max()`. |
+| `memai_db_pool_connections{state}`, `memai_db_pool_max`, `memai_db_pool_requests_waiting` | This process's database connections. |
+| `memai_info{role}` | `serve` or `worker`. Plus the standard `process_*` and `python_*` metrics. |
+
+A metric of the other role (e.g. `memai_worker_paused` on an API server) is reported as 0. Suggested alerts:
+
+- `max(memai_embedding_queue_oldest_unclaimed_seconds) > 300`: memories wait for embedding; is a worker running?
+- `max(memai_worker_paused) == 1`: Bedrock refuses the worker's key or model.
+- `rate(memai_outside_call_duration_seconds_count{outcome="configuration"}[5m]) > 0`: a key expired or lost model access.
+- A rising share of `memai_searches_total{mode="keyword"}`, `{rerank="fallback"}` or `memai_contexts_total{outcome="uncondensed"}`: searches and contexts are degraded (Bedrock or LLM failing or throttled).
+- `memai_db_pool_requests_waiting > 0` for minutes: the database pool is too small for the load.
 
 ## Embeddings
 

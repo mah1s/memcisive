@@ -1,4 +1,5 @@
 """Logging for `memai serve` and `memai worker`: format, request ids, access lines.
+(The request middleware here also records the HTTP metrics, see mem_ai.metrics.)
 
 Settings:
 - MEMAI_LOG_FORMAT: "json" (one JSON object per line, for log collectors) or
@@ -30,7 +31,7 @@ import uuid
 from contextvars import ContextVar
 from datetime import UTC, datetime
 
-from mem_ai import config
+from mem_ai import config, metrics
 
 REQUEST_ID_HEADER = "x-request-id"
 _VALID_REQUEST_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
@@ -165,6 +166,7 @@ class RequestLogMiddleware:
         request_id_var.set(request_id)  # this request's task only
         started = time.perf_counter()
         status = 500
+        metrics.http_in_progress.inc()
 
         async def send_with_id(message):
             nonlocal status
@@ -179,11 +181,13 @@ class RequestLogMiddleware:
         try:
             await self.app(scope, receive, send_with_id)
         finally:
+            metrics.http_in_progress.dec()
             self._log(scope, status, time.perf_counter() - started)
 
     @staticmethod
     def _log(scope, status: int, seconds: float) -> None:
         route = route_template(scope)
+        metrics.observe_request(scope["method"], route, status, seconds)
         client_id = (scope.get("state") or {}).get("client_id")
         level = logging.DEBUG if scope["path"] in QUIET_PATHS else logging.INFO
         access_logger.log(

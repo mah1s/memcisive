@@ -11,6 +11,7 @@ from datetime import date
 from psycopg import Connection
 from psycopg_pool import ConnectionPool
 
+from mem_ai import metrics
 from mem_ai.db import get_pool
 
 
@@ -39,6 +40,8 @@ def record_usage(conn: Connection, client_id: str, operation: str, usage: Usage)
         (client_id, operation, usage.model, usage.requests, usage.input_tokens,
          usage.output_tokens),
     )
+    metrics.record_usage(operation, usage.model, usage.requests, usage.input_tokens,
+                         usage.output_tokens)
 
 
 @dataclass(frozen=True)

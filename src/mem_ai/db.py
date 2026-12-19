@@ -66,6 +66,12 @@ def close_pools() -> None:
         _pools.clear()
 
 
+def pool_stats() -> list[dict[str, int]]:
+    """Connection counts of the open pools (psycopg_pool's get_stats); opens none."""
+    with _pools_lock:
+        return [pool.get_stats() for pool in _pools.values()]
+
+
 def ping() -> None:
     """Raise if the database can't be reached."""
     with get_pool().connection() as conn:

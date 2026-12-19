@@ -24,7 +24,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
 from pydantic import BaseModel
 
-from mem_ai import db, logs
+from mem_ai import db, logs, metrics
 from mem_ai.auth import (
     get_client_store,
     get_keyring,
@@ -143,5 +143,6 @@ def check_startup() -> None:
 def serve(host: str = "127.0.0.1", port: int = 8282) -> None:
     logs.configure()  # first, so startup problems are logged in the configured format
     check_startup()
+    metrics.start("serve")  # if MEMAI_METRICS_PORT is set
     # log_config=None: uvicorn's loggers go to ours; its access log is replaced by mem_ai.access.
     uvicorn.run(app, host=host, port=port, log_config=None, access_log=False)

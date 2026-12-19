@@ -274,6 +274,9 @@ def _run_worker(concurrency: int | None) -> int:
         signal.signal(sig, lambda *_: stop.set())
     with embedder:
         check_startup()
+        from mem_ai import metrics
+
+        metrics.start("worker")  # if MEMAI_METRICS_PORT is set
         logger.info("memai worker started: %s in %s, concurrency %d. Ctrl+C to stop.",
                     embedder.model, embedder.region, concurrency)
         Worker(get_embedding_jobs(), embedder, concurrency).run(stop)

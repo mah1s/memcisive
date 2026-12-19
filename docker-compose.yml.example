@@ -30,6 +30,10 @@ x-memai: &memai
     MEMAI_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
     MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
     MEMAI_BEDROCK_REGION: us-east-1
+    # Prometheus metrics at http://<service>:9464/metrics, reachable only from this
+    # compose network (the port is not published): add a Prometheus service to scrape them.
+    MEMAI_METRICS_PORT: 9464
+    MEMAI_METRICS_HOST: 0.0.0.0
 
 services:
   postgres:

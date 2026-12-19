@@ -28,7 +28,7 @@ from typing import Any, Protocol
 import anthropic
 import httpx2 as httpx
 
-from mem_ai import config
+from mem_ai import config, metrics
 from mem_ai.bedrock import ErrorKind, kind_of_status
 from mem_ai.usage import Usage
 
@@ -90,6 +90,7 @@ class AnthropicLLM:
             max_retries=max_retries,
         )
 
+    @metrics.outside_call("anthropic")
     def complete(
         self,
         system: str,
