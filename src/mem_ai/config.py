@@ -5,6 +5,7 @@ so systemd/Docker settings win over a local file.
 """
 
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -55,6 +56,134 @@ def get_db_pool_size() -> int:
     if not 1 <= size <= 100:
         raise RuntimeError(f"MEMAI_DB_POOL_SIZE must be between 1 and 100; got {size}.")
     return size
+
+
+# ---- Amazon Bedrock ----------------------------------------------------------
+
+DEFAULT_BEDROCK_REGION = "us-east-1"  # N. Virginia
+DEFAULT_EMBEDDING_MODEL = "amazon.titan-embed-text-v2:0"
+# Request/response format the embedder speaks; other models need other code.
+SUPPORTED_EMBEDDING_MODEL_PREFIX = "amazon.titan-embed-text-v2"
+
+_REGION_PATTERN = re.compile(r"^[a-z]{2}(-[a-z]+)+-\d{1,2}$")
+
+
+def get_bedrock_api_key() -> str:
+    """Bedrock API key, sent as a bearer token. From MEMAI_BEDROCK_API_KEY or its _FILE."""
+    key = (_read_secret("MEMAI_BEDROCK_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError(
+            "MEMAI_BEDROCK_API_KEY is not set. Create a Bedrock API key in the AWS console "
+            "(Amazon Bedrock > API keys) and set it, or MEMAI_BEDROCK_API_KEY_FILE."
+        )
+    return key
+
+
+def bedrock_api_key_configured() -> bool:
+    """Whether MEMAI_BEDROCK_API_KEY or its _FILE is set (not whether it is valid)."""
+    return any(os.getenv(name, "").strip()
+               for name in ("MEMAI_BEDROCK_API_KEY", "MEMAI_BEDROCK_API_KEY_FILE"))
+
+
+def get_bedrock_region() -> str:
+    """AWS region whose Bedrock endpoint memai calls; text is processed there."""
+    region = os.getenv("MEMAI_BEDROCK_REGION", "").strip().lower() or DEFAULT_BEDROCK_REGION
+    if not _REGION_PATTERN.fullmatch(region):
+        raise RuntimeError(f"MEMAI_BEDROCK_REGION must be an AWS region like us-east-1; got {region!r}.")
+    return region
+
+
+def get_embedding_model() -> str:
+    """Bedrock model id used to embed memories. Only Titan Text Embeddings V2 is supported."""
+    model = os.getenv("MEMAI_EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
+    if not model.startswith(SUPPORTED_EMBEDDING_MODEL_PREFIX):
+        raise RuntimeError(
+            f"MEMAI_EMBEDDING_MODEL must be an Amazon Titan Text Embeddings V2 model "
+            f"(e.g. {DEFAULT_EMBEDDING_MODEL}); got {model!r}."
+        )
+    return model
+
+
+DEFAULT_RERANK_MODEL = "cohere.rerank-v3-5:0"
+SUPPORTED_RERANK_MODEL_PREFIX = "cohere.rerank-v3-5"
+
+
+def get_rerank_model() -> str:
+    """Bedrock id of the rerank model. Only Cohere Rerank 3.5 is supported."""
+    model = os.getenv("MEMAI_RERANK_MODEL", "").strip() or DEFAULT_RERANK_MODEL
+    if not model.startswith(SUPPORTED_RERANK_MODEL_PREFIX):
+        raise RuntimeError(
+            f"MEMAI_RERANK_MODEL must be a Cohere Rerank 3.5 model "
+            f"(e.g. {DEFAULT_RERANK_MODEL}); got {model!r}."
+        )
+    return model
+
+
+# ---- Anthropic API (condensing) -------------------------------------------------
+
+DEFAULT_LLM_MODEL = "claude-haiku-5-5"
+_LLM_MODEL_PATTERN = re.compile(r"^claude-[a-z0-9-]+$")
+# Where Anthropic may process requests (the API's inference_geo). Unset: not sent,
+# so the API's default applies (anywhere). "us" keeps processing in the US (costs more).
+LLM_INFERENCE_GEOS = ("global", "us")
+
+
+def get_anthropic_api_key() -> str:
+    """Anthropic API key for condensing memories. From MEMAI_ANTHROPIC_API_KEY or its _FILE."""
+    key = (_read_secret("MEMAI_ANTHROPIC_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError(
+            "MEMAI_ANTHROPIC_API_KEY is not set. Create an API key in the Anthropic Console "
+            "(platform.claude.com > API keys) and set it, or MEMAI_ANTHROPIC_API_KEY_FILE."
+        )
+    return key
+
+
+def anthropic_api_key_configured() -> bool:
+    """Whether MEMAI_ANTHROPIC_API_KEY or its _FILE is set (not whether it is valid)."""
+    return any(os.getenv(name, "").strip()
+               for name in ("MEMAI_ANTHROPIC_API_KEY", "MEMAI_ANTHROPIC_API_KEY_FILE"))
+
+
+def get_llm_model() -> str:
+    """LLM (Anthropic API model id) that condenses memories."""
+    model = os.getenv("MEMAI_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    if not _LLM_MODEL_PATTERN.fullmatch(model):
+        raise RuntimeError(
+            f"MEMAI_LLM_MODEL must be a model id on the Anthropic API "
+            f"(e.g. {DEFAULT_LLM_MODEL}); got {model!r}."
+        )
+    return model
+
+
+def get_llm_inference_geo() -> str | None:
+    """MEMAI_LLM_INFERENCE_GEO, or None (not sent: processed anywhere)."""
+    geo = os.getenv("MEMAI_LLM_INFERENCE_GEO", "").strip().lower()
+    if not geo:
+        return None
+    if geo not in LLM_INFERENCE_GEOS:
+        raise RuntimeError(
+            f"MEMAI_LLM_INFERENCE_GEO must be one of {', '.join(LLM_INFERENCE_GEOS)} "
+            f"(or unset for anywhere); got {geo!r}."
+        )
+    return geo
+
+
+DEFAULT_WORKER_CONCURRENCY = 4
+
+
+def get_worker_concurrency() -> int:
+    """How many memories one `memai worker` process embeds at the same time."""
+    raw = os.getenv("MEMAI_WORKER_CONCURRENCY", "").strip()
+    if not raw:
+        return DEFAULT_WORKER_CONCURRENCY
+    try:
+        value = int(raw)
+    except ValueError:
+        raise RuntimeError(f"MEMAI_WORKER_CONCURRENCY must be a whole number; got {raw!r}.") from None
+    if not 1 <= value <= 32:
+        raise RuntimeError(f"MEMAI_WORKER_CONCURRENCY must be between 1 and 32; got {value}.")
+    return value
 
 
 # ---- access tokens -----------------------------------------------------------

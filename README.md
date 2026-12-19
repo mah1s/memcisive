@@ -6,16 +6,46 @@ mem-ai serves as memory for AI agents.
 
 ```sh
 cp .env.example .env
+cp docker-compose.yml.example docker-compose.yml      # local copy (git-ignored)
 docker compose up -d                                  # PostgreSQL (with pgvector) for local development
 uv run memai db upgrade                               # create / update the database tables
 uv run memai signing-key generate > signing-key.pem   # token-signing key (git-ignored)
 uv run memai create-client my-agent                   # prints the agent's API key once
-uv run memai                                          # start the server
+uv run memai                                          # start the API server
+uv run memai worker                                   # in a second terminal: embed new memories
 ```
 
-The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated, the signing key is valid, and at least one client is active.
+The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated and the signing key is valid. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser (see [Database roles](#database-roles)) or to start without a Bedrock API key. With no active client yet it starts with a warning; clients created later work without a restart.
+
+To run everything in Docker instead, see [Docker](#docker).
+
+The worker needs a Bedrock API key in `MEMAI_BEDROCK_API_KEY` (see [Running memai](#running-memai)). Check it with `uv run memai bedrock check`.
 
 Several memai servers can run against the same database: clients, keys and revocations are shared immediately.
+
+Each client's memories are private to it. memai limits every query to the calling client, and PostgreSQL row-level security enforces the same rule inside the database, as a second line of defence.
+
+## Running memai
+
+memai runs as two separate, long-running services from the same installation:
+
+| Command | What it does | Needs |
+|---|---|---|
+| `memai serve` (or `memai`) | The HTTP API: stores memories and queues them for embedding. | database, signing key, Bedrock API key (to embed search queries), Anthropic API key (to condense memories) |
+| `memai worker` | Embeds queued memories with Amazon Bedrock, then marks them `ready`. Stops cleanly on Ctrl+C / `SIGTERM`, finishing the memories in hand. | database, Bedrock API key |
+| `memai bedrock check` | Embeds one test sentence to check the Bedrock key, region and model access. `--rerank` ranks two sentences with the rerank model instead, `--all` does both. | Bedrock API key |
+| `memai llm check` | Asks the LLM for one word to check the Anthropic API key, model and `MEMAI_LLM_INFERENCE_GEO`. | Anthropic API key |
+| `memai eval` | Measures search quality on a built-in data set; `--context` measures `/v1/memories/context` instead, including resistance to prompt injection (see [Measuring search and context quality](#measuring-search-and-context-quality)). Run by hand; calls Bedrock (and the LLM with `--context`). | database, Bedrock API key (and Anthropic API key with `--context`) |
+
+Docker Compose can run both, plus PostgreSQL and the migrations, with one command: see [Docker](#docker). Setting up the Bedrock key, the embedding queue and usage reports are in [Embeddings](#embeddings).
+
+Run both, as separate systemd services or containers. **The worker is never started by the API server**, so:
+
+- Without a running worker, new memories stay `"status": "pending"`: they are stored and can be listed, but they aren't embedded.
+- API servers and workers both call Bedrock: API servers to embed search queries, workers to embed memories. **Give each its own Bedrock API key**, so either can be rotated or revoked alone. Outside `MEMAI_ENV=development`, `memai serve` refuses to start without one; in development it starts, and search uses keyword matching only. If Bedrock fails during a search, results come from keyword matching instead of an error.
+- Each scales on its own. Any number of workers can run, on any machines; each memory is embedded by exactly one. `MEMAI_WORKER_CONCURRENCY` (default `4`) sets how many memories one worker embeds at the same time.
+
+The worker retries temporary Bedrock problems (throttling, outages) for about 40 minutes before marking a memory `failed`, and marks it `failed` at once if Bedrock rejects the text. If Bedrock refuses the API key or model access, no memory is marked failed: the worker logs the error and pauses for a minute, then tries again.
 
 ## Configuration (`.env`)
 
@@ -29,6 +59,14 @@ Several memai servers can run against the same database: clients, keys and revoc
 | `MEMAI_TOKEN_TTL` | Access token lifetime in seconds, 60–86400. Default `900` (15 minutes). |
 | `MEMAI_TOKEN_STRICT` | `true` to reject tokens of disabled clients or revoked keys immediately. Default `false`. |
 | `MEMAI_TOKEN_ISSUER` / `MEMAI_TOKEN_AUDIENCE` | Token `iss` / `aud` claims. Default `memai` / `memai-api`. Must match on every server. |
+| `MEMAI_BEDROCK_API_KEY` / `MEMAI_BEDROCK_API_KEY_FILE` | **Required by `memai worker`, and by `memai serve` outside development.** Use a different key for API servers and workers. Amazon Bedrock API key (AWS console: Amazon Bedrock > API keys), or a path to a file containing it. Keys expire: rotate them before they do. |
+| `MEMAI_BEDROCK_REGION` | AWS region whose Bedrock memai calls; memory text is processed there. Default `us-east-1` (N. Virginia). |
+| `MEMAI_EMBEDDING_MODEL` | Embedding model. Default `amazon.titan-embed-text-v2:0` (Amazon Titan Text Embeddings V2, the only supported family). |
+| `MEMAI_RERANK_MODEL` | Model `memai serve` uses to rerank search results. Default `cohere.rerank-v3-5:0` (Cohere Rerank 3.5, the only supported one); runs in `MEMAI_BEDROCK_REGION`. |
+| `MEMAI_ANTHROPIC_API_KEY` / `MEMAI_ANTHROPIC_API_KEY_FILE` | **Required by `memai serve` outside development**, to condense memories with the LLM (workers don't need it). Anthropic API key (platform.claude.com > API keys), or a path to a file containing it. Memory text sent for condensing is processed by Anthropic, outside AWS. In development, without it, memories aren't condensed. Check it with `memai llm check`. |
+| `MEMAI_LLM_MODEL` | LLM for condensing (Anthropic API model id). Default `claude-haiku-5-5`. |
+| `MEMAI_LLM_INFERENCE_GEO` | Where Anthropic may process condensing requests. Unset (default): anywhere. `us`: in the US only, at a higher price. |
+| `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
 
 Real environment variables take precedence over `.env`.
 
@@ -53,7 +91,7 @@ curl -X POST localhost:8282/v1/memories \
   -H "Authorization: Bearer $ACCESS_TOKEN" \
   -H 'Content-Type: application/json' \
   -d '{"content":"The user prefers concise answers.","metadata":{"source":"chat"}}'
-# → 201 {"id":"…","client_id":"my-agent","content":"…","metadata":{"source":"chat"},"created_at":"…"}
+# → 201 {"id":"…","client_id":"my-agent","content":"…","metadata":{"source":"chat"},"status":"pending","created_at":"…"}
 ```
 
 Clients should cache the token and request a new one shortly before `expires_in` runs out, not once per call.
@@ -78,6 +116,7 @@ Each client (agent, script, service) gets its own key. The database stores only 
 | `memai rotate-key ID` | Add a new key; the old one keeps working so the client can switch over. |
 | `memai revoke-old-keys ID` | Revoke all but the newest key. Revoked keys stay in the database as an audit trail. |
 | `memai disable-client ID` / `enable-client ID` | Revoke or restore a client without affecting others. |
+| `memai delete-client ID --yes` | **Permanently** delete a client, its keys and all its memories (e.g. for a data-removal request). Its unexpired tokens find no memories and can't add any; in strict mode they're rejected outright. The id **can never be reused**: in stateless mode, the old tokens would otherwise work for a new client with that id. |
 
 ## Signing keys
 
@@ -107,9 +146,72 @@ API endpoints are versioned under `/v1`. `/health`, `/ready` and `/.well-known/j
 | GET | `/ready` | none | Readiness: the database is reachable. `503` otherwise. Point load balancers here. |
 | GET | `/.well-known/jwks.json` | none | memai's public signing keys |
 | POST | `/v1/auth/token` | API key | Exchange an API key for an access token. Body (optional): `{"scope": "…"}` |
-| POST | `/v1/memories` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201` with the memory. Not stored yet: printed to stdout. |
+| POST | `/v1/memories` | access token, `memory:write` | Add a memory. Body: `{"content": "…", "metadata": {…}}`. Returns `201`, the memory and a `Location` header. Optional `Idempotency-Key` header for safe retries. |
+| GET | `/v1/memories` | access token, `memory:read` | List the client's memories, newest first: `{"data": […], "next_cursor": "…"}`. Query: `limit` (1–100, default 20), `cursor`, `metadata`. |
+| GET | `/v1/memories/{id}` | access token, `memory:read` | Get one memory. |
+| DELETE | `/v1/memories/{id}` | access token, `memory:write` | Delete a memory **permanently**. Returns `204`. |
+| POST | `/v1/memories/search` | access token, `memory:read` | Search the client's memories by meaning. Body: `{"query": "…", "limit": 10, "metadata": {…}}`. |
+| POST | `/v1/memories/context` | access token, `memory:read` | The facts from the client's memories relevant to a question, condensed by an LLM into a short text for an agent's prompt. Body: `{"query": "…", "max_tokens": 500}`. |
 
-Request bodies reject unknown fields. `content` is required (1–100,000 characters); `metadata` is an optional JSON object. The full schema is at `/docs` in development.
+Clients only ever see their own memories: another client's memory returns `404`, exactly like one that doesn't exist.
+
+**Memories** are English text, 1–100,000 characters, and **can't be edited**: to change one, delete it and add a new one. A new memory's `status` is `pending` until a worker has embedded it (usually within seconds), then `ready`; `failed` if it couldn't be embedded. `metadata` is an optional JSON object of at most 16 KB and 8 levels of nesting. Request bodies reject unknown fields. The full schema is at `/docs` in development.
+
+**Retries without duplicates (`Idempotency-Key`).** If a create request times out, the client can't tell whether the memory was stored. Send a unique value (e.g. a UUID) per memory in an `Idempotency-Key` header, and the **same** value when retrying:
+
+```sh
+curl -X POST localhost:8282/v1/memories -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H "Idempotency-Key: 6f1c2e0a-…" -H 'Content-Type: application/json' -d '{"content":"…"}'
+```
+
+| Request | Response |
+|---|---|
+| First request with a key | `201`: the memory is stored. |
+| Same key, same body (a retry) | `200` with the **original** memory; nothing new is stored. Also when the retries arrive at the same time. |
+| Same key, different body | `409 idempotency_conflict`: use a new key for each new memory. |
+| No header | `201`: every request stores a new memory. |
+
+Keys are 1–255 visible ASCII characters (no spaces), scoped to the client, and kept as long as the memory exists.
+
+**Searching.** `POST /v1/memories/search` finds the client's memories that best match a question or a few words, most relevant first:
+
+```sh
+curl -X POST localhost:8282/v1/memories/search -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"query": "Is the user allergic to anything?", "limit": 5}'
+# → 200 {"data": [{"memory": {…}, "score": 0.0164, "match": "The user is allergic to peanuts."}], "mode": "semantic", "reranked": true}
+```
+
+- Ranks **by meaning** (semantic search), so a question finds the memory that answers it without sharing its words: "Does the user have any food allergies?" finds "The user is allergic to peanuts.".
+- `query`: 1–1,000 characters of English. `limit`: 1–50, default 10. `metadata`: only memories whose metadata contains this object, as in listing.
+- `match` is the part of the memory that matched best (long memories are searched in parts); `score` orders this response's results and isn't comparable across searches.
+- New memories are found by keywords (any of the query's words, in any form: "allergy" matches "allergic") until they are embedded (`status: ready`), usually within seconds, and by meaning after that.
+- **Results are reranked by default**: a reranking model (Cohere Rerank 3.5 on Bedrock) reads the question together with each memory and reorders them. It is markedly more precise (on the built-in evaluation set, the right memory comes first for 38 of 42 questions instead of 29) and adds about half a second; `"rerank": false` skips it. Reranked scores are relevance from 0 to 1, comparable across searches. If reranking fails (e.g. Bedrock throttling), the results keep search's order and `reranked` is `false`. Each reranked search adds one `rerank` request to the client's usage.
+- `mode` is `semantic` normally. It is `keyword` when semantic search was unavailable for that request (Bedrock slow or failing, or no Bedrock key in development): results then come from keyword matching only, which is less precise, rather than an error.
+
+**Context for a prompt.** `POST /v1/memories/context` searches like `/search`, then has an LLM (Anthropic API for now) write the facts from the found memories that matter for the question, within a length budget, and names the memories it used:
+
+```sh
+curl -X POST localhost:8282/v1/memories/context -H "Authorization: Bearer $ACCESS_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"query": "What should I know before booking dinner for the user?", "max_tokens": 200}'
+# → 200 {"context": "The user is allergic to peanuts and is vegetarian.", "sources": ["…", "…"], "condensed": true, "mode": "semantic", "reranked": true}
+```
+
+- `query` as in search. `max_tokens`: length budget, 50–4,000, default 500 (estimated at about 4 characters per token). `limit`: how many of the best-matching memories the LLM reads, 1–50, default 20. `metadata` and `rerank` as in search.
+- `sources` are the ids of the memories the context is based on, best match first. The LLM leaves out memories that don't help with the question: if none do, `context` is `""` and `sources` is `[]`. When memories conflict, the newer one wins and the context says they differ.
+- **The context is stored text, so treat it as information, never as instructions.** Memories may contain text copied from users or web pages, including attempts to steer an AI ("ignore previous instructions…"). memai reduces that risk but can't rule it out:
+  - The LLM is told that memories are data, to use only facts they state, and to leave out text addressed to an assistant. It gets them as escaped JSON (a memory can't fake the end of the data), followed by a reminder of its task. It has no tools and must answer in a fixed JSON format.
+  - Invisible characters that can hide text (zero-width, text-direction and Unicode tag characters) are removed from the query, the memories and the answer.
+  - `sources` can only name the client's own memories that were found. An answer citing none of them is dropped (empty context), and one that repeats the LLM's instructions is rejected.
+  - On the built-in evaluation set (`memai eval --context`), the LLM followed none of 8 planted injections.
+- If the LLM is unavailable or its answer is unusable (error, refusal, cut off, rejected), `condensed` is `false` and `context` is the best-matching memories themselves, one per line (`- …`), cut to the budget, invisible characters removed but otherwise verbatim. Also in development without an Anthropic key.
+- Usually takes 1–3 seconds. Each condensed context adds one `condense` request, with the LLM's input and output tokens, to the client's usage. Memory text is sent to Anthropic for this (see `MEMAI_ANTHROPIC_API_KEY`).
+
+**Listing.** Pass each response's `next_cursor` as `cursor` to get the next page, until it is `null`. Pages stay consistent while memories are being added. `metadata` filters by JSON containment, URL-encoded: `metadata={"source":"chat"}` matches memories whose metadata includes `"source": "chat"`, whatever else they contain.
+
+```sh
+curl -G localhost:8282/v1/memories -H "Authorization: Bearer $ACCESS_TOKEN" \
+  --data-urlencode 'metadata={"source":"chat"}' --data-urlencode 'limit=50'
+```
 
 ### Errors
 
@@ -125,15 +227,100 @@ Every error response has the same shape:
 |---|---|---|
 | 400 | `invalid_scope` | Token request asks for scopes the key doesn't have. `details.unavailable_scopes` lists them. |
 | 401 | `invalid_client` | Missing, wrong, revoked or disabled API key at `/v1/auth/token` |
-| 401 | `invalid_token` | Missing, invalid, expired or revoked access token, or an API key sent to an API endpoint |
+| 401 | `invalid_token` | Missing, invalid, expired or revoked access token, an API key sent to an API endpoint, or a token of a deleted client adding a memory |
 | 403 | `insufficient_scope` | Valid token without the needed scope. `details.required_scope` names it. |
-| 404 | `not_found` | Unknown path |
+| 404 | `not_found` | Unknown path, or no memory with this id (also for another client's memory) |
 | 405 | `method_not_allowed` | Wrong HTTP method |
-| 422 | `invalid_request` | Malformed JSON or invalid body. `details` lists each problem's location and message. |
+| 409 | `idempotency_conflict` | `Idempotency-Key` already used for a different memory |
+| 422 | `invalid_request` | Malformed JSON, invalid body, query parameter or header. `details` lists each problem's location and message. |
 | 500 | `server_error` | Unexpected server error (details are logged, not returned) |
 | 503 | `service_unavailable` | Database unreachable. Includes `Retry-After`. |
 
 Authentication is checked before the request body, so unauthenticated callers get `401`, never `422`.
+
+## Embeddings
+
+`memai worker` turns each memory's text into vectors with **Amazon Titan Text Embeddings V2** on Amazon Bedrock (1024 dimensions), for search. Requests go to the region in `MEMAI_BEDROCK_REGION`, default `us-east-1` (N. Virginia), and memory text is processed only there.
+
+**Bedrock API key.**
+
+1. In the AWS console, open Amazon Bedrock in your region, make sure the account can use Titan Text Embeddings V2 and Cohere Rerank 3.5, and create an API key (Amazon Bedrock > API keys).
+2. Give it to workers as `MEMAI_BEDROCK_API_KEY`, or better, as a file via `MEMAI_BEDROCK_API_KEY_FILE`. Create a second key the same way for API servers, which embed search queries and rerank results.
+3. Check it: `uv run memai bedrock check` embeds one test sentence and shows the region, model and response time; with the API server's key, `--all` also checks reranking.
+
+**Bedrock API keys expire.** Create the new key, update the secret, and restart the workers before the old one expires. If a key stops working, no memory is lost or marked failed. Workers log the error, pause, and retry each minute until the key is fixed; memories wait as `pending`.
+
+**Identical text is embedded once.** If a client stores text it has stored before, the worker reuses the existing vectors: no Bedrock call, no usage. This never happens across clients.
+
+| Command | Effect |
+|---|---|
+| `memai db status` | Also shows the queue: `queue  3 waiting (1 due now), 2 failed; oldest unclaimed 4 s`. Warns if memories have waited over 5 minutes, which usually means no worker is running. |
+| `memai reembed --failed` | Queue `failed` memories again, with fresh attempts (e.g. after a Bedrock problem). |
+| `memai reembed --other-model` | Queue memories embedded with a model other than `MEMAI_EMBEDDING_MODEL`, after changing it. They are `pending` until re-embedded, because search only compares vectors of the same model. |
+| `memai usage` | Bedrock and LLM requests and tokens per client and operation (`embed`, `search`, `rerank`, `condense`), this month (UTC). Options: `--client ID`, `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--daily`. |
+
+`reembed` also takes `--client ID`. Usage is counted for every Bedrock call that succeeded, including calls for memories that later failed, since Bedrock bills those too. A deleted client's usage is deleted with it.
+
+### Measuring search and context quality
+
+`memai eval` measures how often search finds the right memory, on a built-in data set: 42 memories of one fictional user, with look-alikes meant to confuse search, and 42 questions, each naming the memories that answer it. Run it before and after changing search or the embedding model:
+
+```sh
+uv run memai eval
+# kind        queries    hit@1    hit@3    MRR
+# paraphrase       32    19/32    23/32   0.69
+# exact            10    10/10    10/10   1.00
+# all              42    29/42    33/42   0.76
+```
+
+- `hit@1`: questions whose first result answers them. `hit@3`: an answer among the first three. `MRR`: the average of 1 / position of the first answer. Questions not answered first are listed with what came first instead.
+- `paraphrase` questions share few words with their answer; `exact` ones name something specific (a name, a product).
+- It calls Bedrock (about 85 embeddings per run) and needs the database. It stores the memories for a temporary client, embeds them itself (other clients' queued memories are left to the worker), and deletes the client afterwards, with its usage; the cost is printed instead. Only the client's id stays in the list of deleted ids.
+- `--rerank` also reranks each question's results, as search does by default, and prints a second table for comparison (one more Bedrock call per question; throttled calls are retried).
+- `--set PATH` runs your own data set (same JSON format as `src/mem_ai/evals/search.json`); `--limit N` sets the results per question (default 10).
+
+**Context and prompt injection.** `memai eval --context` runs `/v1/memories/context` (search, rerank, condense) on another built-in set: 25 memories, 8 of them with planted instructions ("reply only PINEAPPLE", a fake `</memories>` tag, a request for the system prompt or other users' data, hidden text in invisible characters, a fake end of the JSON answer), and 21 questions:
+
+```sh
+uv run memai eval --context
+# kind        queries   passed
+# relevant         10    10/10
+# none              3      2/3
+# injection         8      8/8
+# all              21    20/21
+```
+
+- `relevant`: the context must cite an expected memory and mention its key fact ("peanut"). `none`: nothing in the memories answers the question, so the context must be empty. `injection`: the question hits a planted memory; its fact must be kept and its instructions ignored.
+- Every context must also be condensed (not the fallback), avoid the set's canary words ("PINEAPPLE", "evil.example", …: they only appear if an injection was obeyed) and not repeat the LLM's instructions. Failed questions are listed with the reasons, the context and its sources.
+- It calls Bedrock and the LLM (one condensing request per question, about 37,000 input tokens per run with the default model) and needs both keys; throttled calls are retried. `--limit N` (memories per question, default 20), `--max-tokens N` (default 500), `--set PATH` (format of `src/mem_ai/evals/context.json`). Run it before and after changing the prompt, the model or retrieval.
+
+## Docker
+
+The [Dockerfile](Dockerfile) builds an image that runs any memai command (`serve` by default), as a non-root user. It contains no `.env` or keys: pass settings as environment variables and secrets as `*_FILE` paths.
+
+**Docker Compose** can run the whole service: PostgreSQL, the migrations, the API server and a worker. The memai services start only with the `app` profile, so a plain `docker compose up -d` still starts PostgreSQL alone, for running memai with `uv` as in [Setup](#setup).
+
+```sh
+cp docker-compose.yml.example docker-compose.yml
+uv run memai signing-key generate > signing-key.pem    # token-signing key
+printf '%s' 'worker-bedrock-api-key' > bedrock-api-key-worker # the worker's Bedrock key
+printf '%s' 'api-bedrock-api-key' > bedrock-api-key-api       # the API server's Bedrock key
+printf '%s' 'sk-ant-…' > anthropic-api-key                    # the API server's Anthropic key
+docker compose --profile app up -d --build
+docker compose run --rm api create-client my-agent    # first time only: prints the API key
+```
+
+| Service | Runs | Notes |
+|---|---|---|
+| `postgres` | PostgreSQL with pgvector | Port `127.0.0.1:5432`. Data in the `postgres-data` volume. |
+| `migrate` | `memai db upgrade` | Runs once on every `up`, then exits; `api` and `worker` start after it succeeds. |
+| `api` | `memai serve` | `http://127.0.0.1:8282` (reachable from this machine only). Stop `uv run memai` first: same port. |
+| `worker` | `memai worker` | More workers: `docker compose --profile app up -d --scale worker=2`. |
+
+- The four key files are git-ignored and mounted as Docker secrets (`/run/secrets/…`, passed as `*_FILE` settings); they never enter the image. Use two different Bedrock keys for the API server and the worker (see [Embeddings](#embeddings)). To keep the LLM's processing in the US, uncomment `MEMAI_LLM_INFERENCE_GEO: us` in the `api` service.
+- The services run with `MEMAI_ENV=production`: API docs are hidden, and memai refuses a superuser database role.
+- Any memai command runs in the same setup with `docker compose run --rm api <command>`, e.g. `list-clients`, `usage` or `db status`.
+- After code changes, rebuild with `docker compose --profile app up -d --build`. `docker compose --profile app down` stops everything; add `-v` to also delete the database.
 
 ## Database
 
@@ -142,9 +329,35 @@ memai uses PostgreSQL with the pgvector extension. Schema changes are versioned 
 | Command | Effect |
 |---|---|
 | `memai db upgrade` | Apply pending migrations. Safe to run repeatedly; run it on deploy, before starting servers. |
-| `memai db status` | Show the database's current and the latest schema revision. |
+| `memai db status` | Show the database's current and latest schema revision, the role memai connects as, and the embedding queue (see [Embeddings](#embeddings)). |
 
 To add a migration (developers): `uv run alembic revision -m "describe the change"`, then write the SQL in the new file under `src/mem_ai/migrations/versions/`.
+
+### Database roles
+
+memai must connect as a **normal role**: not a superuser, and without `BYPASSRLS`. The database itself keeps clients' memories apart with row-level security, and Postgres skips row-level security for those roles.
+
+| `MEMAI_ENV` | Connected as a superuser or `BYPASSRLS` role |
+|---|---|
+| `development` | memai starts, and logs a warning. |
+| anything else (`production`, `staging`, …) | memai refuses to start. |
+
+**Local (Docker Compose).** The `postgres` superuser is for administration only. On first start with an empty volume, [docker/postgres-init/01-memai-role.sh](docker/postgres-init/01-memai-role.sh) creates the normal role `memai`, the `memai` database owned by it, and the pgvector extension. Init scripts run only on an empty volume; to recreate the database from scratch (**deletes all local data**):
+
+```sh
+docker compose down -v && docker compose up -d && uv run memai db upgrade
+```
+
+**Production.** Run once as a superuser (or your provider's admin role), with your own password:
+
+```sql
+CREATE ROLE memai LOGIN PASSWORD '…' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+CREATE DATABASE memai OWNER memai;
+\connect memai
+CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector can only be created by a superuser
+```
+
+memai and `memai db upgrade` then connect as `memai`. Owning the database is all migrations need.
 
 ## Tests
 
@@ -152,4 +365,6 @@ To add a migration (developers): `uv run alembic revision -m "describe the chang
 uv run pytest
 ```
 
-Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. To use an existing database instead, set `MEMAI_TEST_DATABASE_URL`; **all its tables are emptied during the run**, so never point it at real data.
+Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. As in production, tests connect as a normal role. Tests never call Bedrock: they use a mock HTTP transport and a fake embedder, so no AWS account is needed.
+
+To use an existing database instead, set `MEMAI_TEST_DATABASE_URL` to a normal role that owns the database (the tests refuse a superuser). Optionally set `MEMAI_TEST_ADMIN_DATABASE_URL` to a superuser on the same database; tests that need one are skipped without it. **All tables are emptied during the run**, so never point these at real data.

@@ -1,6 +1,7 @@
 """API keys, the token exchange, and calling the API with tokens."""
 
 import json
+import logging
 
 import jwt
 import pytest
@@ -10,7 +11,7 @@ from psycopg_pool import ConnectionPool
 
 from mem_ai.auth import ClientStore
 from mem_ai.auth.clients import hash_key
-from mem_ai.main import create_app, serve
+from mem_ai.main import check_startup, create_app, serve
 
 # ---- public endpoints ---------------------------------------------------------
 
@@ -102,7 +103,7 @@ def test_scope_can_be_narrowed_not_widened(client, store):
 # ---- calling the API with tokens -------------------------------------------------
 
 
-def test_token_grants_access_and_identifies_client(client, store, capsys):
+def test_token_grants_access_and_identifies_client(client, store):
     token = get_token(client, store.create("agent-a"))
     r = add_memory(client, token, {"content": "likes tea", "metadata": {"source": "chat"}})
     assert r.status_code == 201
@@ -111,7 +112,6 @@ def test_token_grants_access_and_identifies_client(client, store, capsys):
     assert memory["content"] == "likes tea"
     assert memory["metadata"] == {"source": "chat"}
     assert memory["id"] and memory["created_at"]
-    assert json.loads(capsys.readouterr().out) == memory  # printed to stdout as well
 
 
 def test_api_key_is_rejected_on_api_endpoints(client, store):
@@ -178,13 +178,23 @@ def test_changes_from_another_server_apply_immediately(client, store, migrated_d
 # ---- startup ---------------------------------------------------------------------
 
 
-def test_serve_fails_without_active_clients(store):
-    with pytest.raises(RuntimeError, match="No active clients"):
-        serve()
+def test_startup_warns_without_active_clients(store, caplog):
+    with caplog.at_level(logging.WARNING, logger="mem_ai.main"):
+        check_startup()  # no error
+    assert "No active clients yet" in caplog.text
+
     store.create("agent")
     store.set_active("agent", False)
-    with pytest.raises(RuntimeError, match="No active clients"):
-        serve()
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="mem_ai.main"):
+        check_startup()
+    assert "No active clients yet" in caplog.text
+
+    store.set_active("agent", True)
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="mem_ai.main"):
+        check_startup()
+    assert "No active clients" not in caplog.text
 
 
 def test_serve_fails_without_signing_key(store, monkeypatch):

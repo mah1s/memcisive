@@ -1,5 +1,6 @@
 """PostgreSQL storage: migrations, key storage, concurrency and outages."""
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import psycopg
@@ -10,25 +11,6 @@ from fastapi.testclient import TestClient
 from mem_ai import db
 from mem_ai.auth.clients import hash_key
 from mem_ai.main import check_startup, create_app
-
-
-def _other_database_url(url: str, name: str) -> str:
-    return url.rsplit("/", 1)[0] + f"/{name}"
-
-
-@pytest.fixture
-def empty_database(migrated_database, monkeypatch):
-    """A brand-new, never-migrated database on the same server."""
-    name = "memai_empty"
-    with psycopg.connect(migrated_database, autocommit=True) as conn:
-        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
-        conn.execute(f"CREATE DATABASE {name}")
-    url = _other_database_url(migrated_database, name)
-    monkeypatch.setenv("MEMAI_DATABASE_URL", url)
-    yield url
-    db.close_pools()
-    with psycopg.connect(migrated_database, autocommit=True) as conn:
-        conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
 
 
 # ---- migrations -------------------------------------------------------------------
@@ -51,6 +33,41 @@ def test_unmigrated_database_is_detected_and_upgradable(empty_database, store):
     store.create("agent")
     db.upgrade()  # running it again is a no-op
     assert [c.id for c in store.all()] == ["agent"]
+
+
+# ---- database role ----------------------------------------------------------------
+
+
+def test_memai_connects_as_a_normal_role(monkeypatch, store):
+    role = db.current_role()
+    assert not role.superuser and not role.bypass_rls
+    assert db.role_problem(role) is None
+    monkeypatch.setenv("MEMAI_ENV", "production")
+    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")  # search needs it in production
+    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", "anthropic-key")  # and condensing
+    store.create("agent")
+    check_startup()  # no error
+
+
+@pytest.mark.parametrize("env", ["production", "staging"])
+def test_superuser_is_refused_outside_development(admin_database_url, monkeypatch, env):
+    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    monkeypatch.setenv("MEMAI_ENV", env)
+    with pytest.raises(RuntimeError, match="which is a superuser"):
+        check_startup()
+
+
+def test_superuser_only_warns_in_development(admin_database_url, monkeypatch, caplog, store):
+    store.create("agent")
+    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    check_startup()  # MEMAI_ENV=development: starts anyway
+    assert "which is a superuser" in caplog.text
+    assert "MEMAI_ENV=development" in caplog.text
+
+
+def test_bypass_rls_role_is_a_problem():
+    problem = db.role_problem(db.RoleInfo("app", superuser=False, bypass_rls=True))
+    assert problem and "bypass row-level security" in problem
 
 
 def test_database_url_validation(monkeypatch):
@@ -116,7 +133,35 @@ def test_deleting_a_client_deletes_its_keys(store, migrated_database):
         assert conn.execute("SELECT count(*) FROM api_keys").fetchone()[0] == 0
 
 
+def test_deleted_client_ids_are_never_reused(store, migrated_database):
+    store.create("agent")
+    store.delete("agent")
+    with pytest.raises(ValueError, match="can't be reused"):
+        store.create("agent")
+    assert store.all() == []
+    with psycopg.connect(migrated_database) as conn:
+        assert conn.execute("SELECT id FROM deleted_clients").fetchall() == [("agent",)]
+    store.create("agent-2")  # other ids are unaffected
+
+
 # ---- concurrency (several servers / CLI runs at once) ---------------------------------
+
+
+def test_create_during_a_delete_of_the_same_id_is_refused(store, migrated_database):
+    """A create that races a delete waits for it, then sees the id is retired."""
+    store.create("agent")
+    with psycopg.connect(migrated_database) as deleting:
+        # A delete in progress: same statements as ClientStore.delete, not yet committed.
+        deleting.execute("INSERT INTO deleted_clients (id) VALUES ('agent')")
+        deleting.execute("DELETE FROM clients WHERE id = 'agent'")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            creating = pool.submit(store.create, "agent")  # blocks on the uncommitted delete
+            time.sleep(0.5)
+            assert not creating.done()
+            deleting.commit()
+            with pytest.raises(ValueError, match="can't be reused"):
+                creating.result(timeout=10)
+    assert store.all() == []
 
 
 def test_parallel_creates_all_succeed(store):
@@ -177,8 +222,13 @@ def test_requests_get_503_when_database_is_down(store, unreachable_database):
     assert r.headers["retry-after"] == "5"
 
 
-def test_tokens_keep_working_while_database_is_down(client, store, monkeypatch):
-    """Stateless mode: verifying a token needs no database."""
+def test_tokens_are_verified_while_database_is_down(client, store, monkeypatch):
+    """Stateless mode: verifying a token needs no database, only storing the memory does."""
     token = get_token(client, store.create("agent"))
     monkeypatch.setenv("MEMAI_DATABASE_URL", "postgresql://memai:memai@127.0.0.1:1/memai")
-    assert add_memory(client, token).status_code == 201
+    monkeypatch.setattr(db, "POOL_TIMEOUT_SECONDS", 1)
+    # A bad token is still rejected as such (401, not 503)...
+    assert add_memory(client, token + "x").status_code == 401
+    # ...and a good one gets past authentication, then 503 because storage is down.
+    r = add_memory(client, token)
+    assert r.status_code == 503 and r.headers["retry-after"] == "5"

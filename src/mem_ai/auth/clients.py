@@ -186,6 +186,15 @@ class ClientStore:
                 conn.execute(
                     "INSERT INTO clients (id, scopes) VALUES (%s, %s)", (client_id, scopes)
                 )
+                # Checked after the insert: if a delete of this id was in progress, the
+                # insert waited for it to commit, so its tombstone is visible now.
+                if conn.execute(
+                    "SELECT 1 FROM deleted_clients WHERE id = %s", (client_id,)
+                ).fetchone():
+                    raise ValueError(
+                        f"Client id {client_id!r} belonged to a deleted client and can't be "
+                        "reused (its old access tokens may still be valid). Choose another id."
+                    )
                 conn.execute(
                     "INSERT INTO api_keys (key_hash, client_id) VALUES (%s, %s)",
                     (hash_key(key), client_id),
@@ -227,6 +236,24 @@ class ClientStore:
         with self._connection() as conn:
             self._lock_client(conn, client_id)
             conn.execute("UPDATE clients SET active = %s WHERE id = %s", (active, client_id))
+
+    def delete(self, client_id: str) -> int:
+        """Permanently delete a client with all its keys and memories.
+
+        Returns how many memories were deleted. Already-issued tokens stay valid
+        until they expire (unless strict mode is on), but find no memories and
+        can't create any. The id is recorded in deleted_clients and can never be
+        used again, so those tokens can't reach a future client's memories.
+        """
+        with self._connection() as conn:
+            self._lock_client(conn, client_id)
+            # Memories are visible only when acting for their client (row-level security).
+            conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+            (memories,) = conn.execute("SELECT count(*) FROM memories").fetchone()
+            conn.execute("INSERT INTO deleted_clients (id) VALUES (%s)", (client_id,))
+            # Keys, memories and chunks go with it (ON DELETE CASCADE).
+            conn.execute("DELETE FROM clients WHERE id = %s", (client_id,))
+        return memories
 
     @staticmethod
     def _lock_client(conn: Connection, client_id: str) -> None:

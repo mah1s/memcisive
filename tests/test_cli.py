@@ -1,6 +1,7 @@
 from mem_ai import db
 from mem_ai.auth import get_client_store
 from mem_ai.cli import run
+from mem_ai.memories.store import get_memory_store
 
 
 def _printed_key(out: str) -> str:
@@ -52,11 +53,42 @@ def test_rotate_and_revoke(capsys):
 def test_unknown_client_is_an_error(capsys):
     assert run(["rotate-key", "nobody"]) == 1
     assert "No client" in capsys.readouterr().err
+    assert run(["delete-client", "nobody", "--yes"]) == 1
+    assert "No client" in capsys.readouterr().err
 
 
-def test_serve_without_clients_is_an_error(capsys):
-    assert run([]) == 1
-    assert "No active clients" in capsys.readouterr().err
+def test_delete_client_needs_confirmation_and_removes_everything(capsys):
+    run(["create-client", "agent"])
+    key = _printed_key(capsys.readouterr().out)
+    run(["create-client", "other"])
+    get_memory_store().create("agent", "one")
+    get_memory_store().create("agent", "two")
+    get_memory_store().create("other", "kept")
+
+    assert run(["delete-client", "agent"]) == 1  # without --yes: nothing happens
+    assert "--yes" in capsys.readouterr().err
+    assert get_client_store().authenticate(key) is not None
+
+    assert run(["delete-client", "agent", "--yes"]) == 0
+    assert "and 2 memories" in capsys.readouterr().out
+    store = get_client_store()
+    assert [c.id for c in store.all()] == ["other"]
+    assert store.authenticate(key) is None
+    assert get_memory_store().list("agent", limit=10).memories == []
+    assert len(get_memory_store().list("other", limit=10).memories) == 1
+    # The id is never reused: the deleted client's tokens may still be valid.
+    assert run(["create-client", "agent"]) == 1
+    assert "can't be reused" in capsys.readouterr().err
+    assert [c.id for c in get_client_store().all()] == ["other"]
+
+
+def test_serve_starts_without_clients(monkeypatch, caplog):
+    started = []
+    monkeypatch.setattr("mem_ai.main.uvicorn.run", lambda app, **kw: started.append(kw))
+    with caplog.at_level("WARNING", logger="mem_ai.main"):
+        assert run([]) == 0
+    assert started == [{"host": "127.0.0.1", "port": 8282, "log_level": "info"}]
+    assert "No active clients yet" in caplog.text
 
 
 def test_signing_key_generate_prints_usable_pem(capsys, monkeypatch):
@@ -86,9 +118,17 @@ def test_db_status_and_upgrade(capsys):
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert f"current  {db.head_revision()}" in out and "Run:" not in out
+    assert "(superuser: no, bypass RLS: no)" in out and "warning" not in out
 
     assert run(["db", "upgrade"]) == 0
     assert "latest schema revision" in capsys.readouterr().out
+
+
+def test_db_status_warns_about_a_superuser(capsys, monkeypatch, admin_database_url):
+    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    assert run(["db", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "superuser: yes" in out and "warning:" in out
 
 
 def test_unreachable_database_is_a_clear_error(capsys, monkeypatch):
