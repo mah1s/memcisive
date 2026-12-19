@@ -116,6 +116,7 @@ def test_one_embedder_per_process(monkeypatch):
 def test_api_server_needs_a_bedrock_key_outside_development(monkeypatch, store, env):
     store.create("agent")
     monkeypatch.setenv("MEMAI_ENV", env)
+    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", "anthropic-key")  # condensing needs one too
     with pytest.raises(RuntimeError, match="separate from the workers'"):
         check_startup()
     monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")

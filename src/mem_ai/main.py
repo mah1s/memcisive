@@ -31,10 +31,17 @@ from mem_ai.auth import (
     token_router,
     well_known_router,
 )
-from mem_ai.config import docs_enabled, get_token_ttl, token_strict_mode
+from mem_ai.config import (
+    docs_enabled,
+    get_rerank_model,
+    get_token_ttl,
+    token_strict_mode,
+)
 from mem_ai.errors import APIError, error_responses, install_error_handlers
 from mem_ai.memories.query import check_query_embedding, close_query_embedders
 from mem_ai.memories.routes import router as memories_router
+from mem_ai.llm import check_llm_settings, close_process_llms
+from mem_ai.rerank import close_process_rerankers
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +83,8 @@ def ready() -> ReadyResponse:
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     yield
     close_query_embedders()
+    close_process_rerankers()
+    close_process_llms()
     db.close_pools()
 
 
@@ -117,6 +126,8 @@ def check_startup() -> None:
     db.check_schema()  # reachable and fully migrated
     db.check_role()  # row-level security applies to the role memai connects as
     check_query_embedding()  # Bedrock settings for embedding search queries
+    get_rerank_model()  # and for reranking (same key)
+    check_llm_settings()  # Anthropic API settings for condensing
     if not any(c.active for c in get_client_store().all()):
         # Not fatal: the server is usable as soon as a client is created, without a
         # restart (e.g. `docker compose run --rm api create-client ID` after first start).

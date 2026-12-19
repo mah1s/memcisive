@@ -1,4 +1,4 @@
-"""Embedding search queries, in the API server, while the request waits.
+"""Work done for a search request while it waits: embedding the query, reranking.
 
 Search compares the query's vector with the stored chunk vectors, so the query
 must be embedded with the same model, at request time. That gives API servers
@@ -10,16 +10,25 @@ and search falls back to keyword matching instead of failing the request.
 A short timeout keeps a slow Bedrock from making searches slow.
 
 Each successful call is added to the calling client's usage as operation "search".
+
+Reranking (on by default; `rerank: false` skips it): Cohere Rerank 3.5 reads the
+query with each candidate's matching text and reorders them. If it fails,
+rerank() returns None and the results keep search's order. Its cost is added to
+the client's usage as operation "rerank" (requests = search units).
 """
 
 import logging
 import threading
+from collections.abc import Sequence
+from dataclasses import replace
 
 from psycopg import errors
 from psycopg_pool import ConnectionPool
 
 from mem_ai import config, db
 from mem_ai.embeddings import QUERY_TIMEOUT, BedrockEmbedder, Embedder, EmbeddingError, get_embedder
+from mem_ai.memories.store import SearchHit
+from mem_ai.rerank import Ranking, Reranker, RerankError, get_process_reranker
 from mem_ai.usage import Usage, record_usage
 
 logger = logging.getLogger(__name__)
@@ -44,14 +53,51 @@ class QueryEmbedder:
             log("Search query of %s not embedded, using keyword search only: %s", client_id, exc)
             return None
 
-        try:
-            with self._pool.connection() as conn:
-                conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
-                record_usage(conn, client_id, "search",
-                             Usage(self.model, requests=1, input_tokens=embedding.input_tokens))
-        except errors.ForeignKeyViolation:
-            pass  # the client was just deleted; its search finds nothing anyway
+        record_usage_for(self._pool, client_id, "search",
+                Usage(self.model, requests=1, input_tokens=embedding.input_tokens))
         return embedding.vector
+
+
+class QueryReranker:
+    def __init__(self, reranker: Reranker, pool: ConnectionPool) -> None:
+        self._reranker = reranker
+        self._pool = pool
+
+    @property
+    def model(self) -> str:
+        return self._reranker.model
+
+    def rerank(self, client_id: str, query: str, hits: Sequence[SearchHit],
+               limit: int) -> list[SearchHit] | None:
+        """The `limit` most relevant of `hits`, best first, scored by the reranker (0 to 1);
+        None if reranking failed (keep search's order)."""
+        if not hits:
+            return []
+        try:
+            ranking = self._reranker.rerank(query, [hit.match for hit in hits], top_n=limit)
+        except RerankError as exc:
+            log = logger.error if exc.kind == "configuration" else logger.warning
+            log("Search results of %s not reranked: %s", client_id, exc)
+            return None
+        if ranking.search_units:
+            record_usage_for(self._pool, client_id, "rerank", ranking.usage(self.model))
+        return apply_ranking(hits, ranking)
+
+
+def apply_ranking(hits: Sequence[SearchHit], ranking: Ranking) -> list[SearchHit]:
+    """`hits` in the ranking's order, with its relevance scores."""
+    return [replace(hits[ranked.index], score=ranked.score) for ranked in ranking.results]
+
+
+def record_usage_for(pool: ConnectionPool, client_id: str, operation: str,
+                     usage: Usage) -> None:
+    """Add a request-time Bedrock/Anthropic call to the client's usage, in its own transaction."""
+    try:
+        with pool.connection() as conn:
+            conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+            record_usage(conn, client_id, operation, usage)
+    except errors.ForeignKeyViolation:
+        pass  # the client was just deleted; its search finds nothing anyway
 
 
 # One embedder (and HTTP connection pool) per process, like the database pool.
@@ -70,6 +116,13 @@ def get_query_embedder() -> QueryEmbedder | None:
         if embedder is None:
             embedder = _embedders[key] = get_embedder(timeout=QUERY_TIMEOUT)
     return QueryEmbedder(embedder, db.get_pool())
+
+
+def get_query_reranker() -> QueryReranker | None:
+    """The process's reranker, or None when no Bedrock API key is configured
+    (development only: rerank requests then return search's order)."""
+    reranker = get_process_reranker()
+    return QueryReranker(reranker, db.get_pool()) if reranker else None
 
 
 def close_query_embedders() -> None:

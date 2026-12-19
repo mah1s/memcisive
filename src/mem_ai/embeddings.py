@@ -8,24 +8,20 @@ API key as a bearer token (no AWS SDK or IAM request signing):
     {"inputText": "...", "dimensions": 1024, "normalize": true}
     -> {"embedding": [...], "inputTextTokenCount": 12}
 
-Titan takes one text per call. Failures raise EmbeddingError, whose `kind` tells
-the worker what to do:
-
-- "transient": throttling, Bedrock or network trouble. Retry later.
-- "configuration": bad or expired API key, no access to the model, wrong
-  region or model id. Not the memory's fault: retry once someone fixes it.
-- "input": Bedrock rejected this text. Retrying won't help.
+Titan takes one text per call. Failures raise EmbeddingError, whose `kind`
+(see mem_ai.bedrock) tells the worker what to do.
 """
 
 import math
 import time
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Protocol
 from urllib.parse import quote
 
 import httpx2 as httpx
 
 from mem_ai import config
+from mem_ai.bedrock import BedrockError, error_from, runtime_url
 
 # Must match memory_chunks.embedding (halfvec(1024), migration 0004).
 EMBEDDING_DIMENSIONS = 1024
@@ -33,26 +29,6 @@ EMBEDDING_DIMENSIONS = 1024
 # Workers can wait; a search request shouldn't, and falls back to keyword search.
 WORKER_TIMEOUT = httpx.Timeout(30.0, connect=5.0)
 QUERY_TIMEOUT = httpx.Timeout(5.0, connect=2.0)
-# Bedrock error types (x-amzn-ErrorType header) and how to treat them.
-_CONFIGURATION_ERRORS = {
-    "AccessDeniedException",
-    "UnrecognizedClientException",
-    "ResourceNotFoundException",
-    "ExpiredTokenException",
-}
-_INPUT_ERRORS = {"ValidationException"}
-_TRANSIENT_ERRORS = {
-    "ThrottlingException",
-    "ServiceQuotaExceededException",
-    "ServiceUnavailableException",
-    "ModelNotReadyException",
-    "ModelTimeoutException",
-    "InternalServerException",
-}
-_TRANSIENT_STATUS = {408, 424, 429, 500, 502, 503, 504}
-
-ErrorKind = Literal["transient", "configuration", "input"]
-
 
 @dataclass(frozen=True)
 class Embedding:
@@ -60,13 +36,8 @@ class Embedding:
     input_tokens: int  # as counted (and billed) by Bedrock
 
 
-class EmbeddingError(Exception):
+class EmbeddingError(BedrockError):
     """Embedding failed. The message never contains the text or the API key."""
-
-    def __init__(self, kind: ErrorKind, message: str, status: int | None = None) -> None:
-        super().__init__(message)
-        self.kind = kind
-        self.status = status
 
 
 class Embedder(Protocol):
@@ -87,7 +58,7 @@ class BedrockEmbedder:
         self.model = model
         self.region = region
         self._url = (
-            f"https://bedrock-runtime.{region}.amazonaws.com/model/{quote(model, safe='')}/invoke"
+            f"{runtime_url(region)}/model/{quote(model, safe='')}/invoke"
         )
         self._http = httpx.Client(
             headers={
@@ -116,7 +87,7 @@ class BedrockEmbedder:
             ) from None
 
         if response.status_code != 200:
-            raise _error_from(response)
+            raise error_from(response, EmbeddingError)
         return self._parse(response)
 
     def _parse(self, response: httpx.Response) -> Embedding:
@@ -151,28 +122,6 @@ class BedrockEmbedder:
 
     def __exit__(self, *exc_info: object) -> None:
         self.close()
-
-
-def _error_from(response: httpx.Response) -> EmbeddingError:
-    status = response.status_code
-    error_type = response.headers.get("x-amzn-ErrorType", "").split(":")[0]
-    try:
-        message = str(response.json().get("message") or response.json().get("Message") or "")
-    except (ValueError, AttributeError):
-        message = ""
-    label = f"Bedrock {error_type or 'error'} (HTTP {status})"
-    detail = f"{label}: {message[:300]}" if message else label
-
-    if error_type in _TRANSIENT_ERRORS or status in _TRANSIENT_STATUS:
-        return EmbeddingError("transient", detail, status)
-    if error_type in _CONFIGURATION_ERRORS or status in (401, 403, 404):
-        return EmbeddingError("configuration", detail, status)
-    if error_type in _INPUT_ERRORS or status == 400:
-        # Bedrock's message may quote the input, so it isn't kept: error text
-        # ends up in embedding_jobs.last_error, which isn't private per client.
-        return EmbeddingError("input", f"{label}: the text was rejected.", status)
-    # Anything else unexpected: other 4xx point at memai's setup, 5xx at Bedrock.
-    return EmbeddingError("configuration" if status < 500 else "transient", detail, status)
 
 
 def get_embedder(

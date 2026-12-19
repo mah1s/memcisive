@@ -13,10 +13,12 @@ from mem_ai.evals.search import (
     EvalQuery,
     QueryResult,
     default_set_text,
+    misses,
     parse_eval_set,
     read_eval_set,
     run_search_eval,
     score,
+    scores,
 )
 from mem_ai.memories.jobs import EmbeddingJobs
 from mem_ai.memories.store import get_memory_store
@@ -131,10 +133,11 @@ def test_run_finds_memories_by_meaning_and_cleans_up(migrated_database, tmp_path
     assert report.memories == 3
     assert [r.rank for r in report.results] == [1, 1, 1]
     assert all(r.mode == "semantic" for r in report.results)
-    scores = report.scores()
-    assert list(scores) == ["paraphrase", "exact", "all"]
-    assert (scores["all"].hit1, scores["all"].mrr) == (3, 1.0)
-    assert report.misses == []
+    by_kind = scores(report.results)
+    assert list(by_kind) == ["paraphrase", "exact", "all"]
+    assert (by_kind["all"].hit1, by_kind["all"].mrr) == (3, 1.0)
+    assert misses(report.results) == []
+    assert report.reranked is None and report.rerank_units == 0
     usage = {u.operation: (u.requests, u.input_tokens) for u in report.usage}
     assert usage["embed"][0] == 3 and usage["search"][0] == 3
 

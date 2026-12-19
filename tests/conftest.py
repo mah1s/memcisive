@@ -24,7 +24,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from mem_ai import db
+from mem_ai.llm import close_process_llms
 from mem_ai.memories.query import close_query_embedders
+from mem_ai.rerank import close_process_rerankers
 from mem_ai.auth import get_client_store
 from mem_ai.main import create_app
 
@@ -52,6 +54,11 @@ _MEMAI_VARS = (
     "MEMAI_BEDROCK_API_KEY_FILE",
     "MEMAI_BEDROCK_REGION",
     "MEMAI_EMBEDDING_MODEL",
+    "MEMAI_ANTHROPIC_API_KEY",
+    "MEMAI_ANTHROPIC_API_KEY_FILE",
+    "MEMAI_LLM_MODEL",
+    "MEMAI_LLM_INFERENCE_GEO",
+    "MEMAI_RERANK_MODEL",
 )
 
 
@@ -228,6 +235,8 @@ def isolated_env(monkeypatch, signing_key, migrated_database):
     truncate_all(migrated_database)
     yield
     close_query_embedders()
+    close_process_rerankers()
+    close_process_llms()
     db.close_pools()
 
 

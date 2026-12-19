@@ -8,7 +8,11 @@ per kind of query:
 - hit@3: queries with an expected memory among the first three
 - MRR: mean of 1 / rank of the first expected memory (0 if it isn't returned)
 
-It calls Bedrock (billed: one embedding per memory and per query) and writes to
+With a reranker (`memai eval --rerank`), each query's search candidates are also
+reranked as the API does, and both orders are scored from the same candidates.
+
+It calls Bedrock (billed: one embedding per memory and per query, plus one
+rerank search unit per query with --rerank) and writes to
 the configured database. The temporary client is deleted afterwards with its
 memories and usage; only its id stays behind in deleted_clients, as for any
 deleted client. So this is a tool to run by hand before and after changing
@@ -34,8 +38,10 @@ from mem_ai import db
 from mem_ai.auth import get_client_store
 from mem_ai.embeddings import Embedder
 from mem_ai.memories.jobs import EmbeddingJobs
-from mem_ai.memories.query import QueryEmbedder
+from mem_ai.memories.query import QueryEmbedder, apply_ranking
+from mem_ai.memories.routes import RERANK_CANDIDATES
 from mem_ai.memories.store import MemoryStore
+from mem_ai.rerank import Reranker, RerankError
 from mem_ai.usage import UsageRow, usage_report
 from mem_ai.worker import Worker
 
@@ -141,28 +147,33 @@ def score(results: Sequence[QueryResult]) -> Score:
 
 @dataclass(frozen=True)
 class Report:
-    results: list[QueryResult]
+    results: list[QueryResult]  # search's order
     memories: int
     embed_seconds: float
     usage: list[UsageRow]  # what the run cost (the rows are deleted with the client)
+    reranked: list[QueryResult] | None = None  # the same candidates, reranked
+    rerank_units: int = 0  # Cohere search units billed (not in `usage`)
 
-    def scores(self) -> dict[str, Score]:
-        """Per kind of query present, then "all"."""
-        by_kind = {kind: score([r for r in self.results if r.query.kind == kind])
-                   for kind in KINDS if any(r.query.kind == kind for r in self.results)}
-        return by_kind | {"all": score(self.results)}
 
-    @property
-    def misses(self) -> list[QueryResult]:
-        return [r for r in self.results if r.rank != 1]
+def scores(results: Sequence[QueryResult]) -> dict[str, Score]:
+    """Per kind of query present, then "all"."""
+    by_kind = {kind: score([r for r in results if r.query.kind == kind])
+               for kind in KINDS if any(r.query.kind == kind for r in results)}
+    return by_kind | {"all": score(results)}
+
+
+def misses(results: Sequence[QueryResult]) -> list[QueryResult]:
+    return [r for r in results if r.rank != 1]
 
 
 # ---- running -------------------------------------------------------------------
 
 
 def run_search_eval(eval_set: EvalSet, embedder: Embedder, limit: int = DEFAULT_LIMIT,
-                    embed_timeout: float = EMBED_TIMEOUT) -> Report:
-    """Store, embed and search the set for a temporary client; delete it afterwards."""
+                    embed_timeout: float = EMBED_TIMEOUT,
+                    reranker: Reranker | None = None) -> Report:
+    """Store, embed and search the set for a temporary client; delete it afterwards.
+    With a reranker, also rerank each query's candidates (its errors are raised)."""
     if not 1 <= limit <= 50:
         raise ValueError(f"--limit must be between 1 and 50; got {limit}.")
     pool = db.get_pool()
@@ -177,25 +188,50 @@ def run_search_eval(eval_set: EvalSet, embedder: Embedder, limit: int = DEFAULT_
             keys[memories.create(client_id, text).memory.id] = key
 
         started = time.monotonic()
-        _embed_all(EmbeddingJobs(pool), Worker(EmbeddingJobs(pool), embedder, CONCURRENCY),
+        embed_all(EmbeddingJobs(pool), Worker(EmbeddingJobs(pool), embedder, CONCURRENCY),
                    memories, client_id, len(keys), embed_timeout)
         embed_seconds = time.monotonic() - started
 
         query_embedder = QueryEmbedder(embedder, pool)
-        results = []
+        candidates = max(limit, RERANK_CANDIDATES) if reranker else limit
+        results, reranked, units = [], [], 0
         for q in eval_set.queries:
             vector = query_embedder.embed(client_id, q.query)
-            found = memories.search(client_id, q.query, vector, embedder.model, limit)
-            results.append(QueryResult(q, [keys[h.memory.id] for h in found.hits], found.mode))
+            found = memories.search(client_id, q.query, vector, embedder.model, candidates)
+            results.append(QueryResult(q, [keys[h.memory.id] for h in found.hits[:limit]],
+                                       found.mode))
+            if reranker:
+                ranking = rerank_patiently(reranker, q.query, [h.match for h in found.hits],
+                                            limit)
+                units += ranking.search_units
+                hits = apply_ranking(found.hits, ranking)
+                reranked.append(QueryResult(q, [keys[h.memory.id] for h in hits], found.mode))
 
         today = datetime.now(UTC).date()
         usage = usage_report(today - timedelta(days=1), today, client_id, pool=pool)
-        return Report(results, len(keys), embed_seconds, usage)
+        return Report(results, len(keys), embed_seconds, usage,
+                      reranked if reranker else None, units)
     finally:
         clients.delete(client_id)
 
 
-def _embed_all(jobs: EmbeddingJobs, worker: Worker, memories: MemoryStore, client_id: str,
+# Rerank quotas can be small (a few requests per minute on new accounts), and the
+# eval sends one request per query: on throttling, wait and try again.
+RERANK_RETRY_DELAYS = (2.0, 5.0, 10.0, 20.0, 30.0)  # seconds
+
+
+def rerank_patiently(reranker: Reranker, query: str, documents: list[str], top_n: int):
+    for delay in (*RERANK_RETRY_DELAYS, None):
+        try:
+            return reranker.rerank(query, documents, top_n=top_n)
+        except RerankError as exc:
+            if exc.kind != "transient" or delay is None:
+                raise
+            time.sleep(delay)
+    raise AssertionError("unreachable")
+
+
+def embed_all(jobs: EmbeddingJobs, worker: Worker, memories: MemoryStore, client_id: str,
                count: int, timeout: float) -> None:
     """Embed the client's memories here (a running `memai worker` may help); wait until all
     are ready. Only this client's jobs are claimed, so other clients' queue is left alone."""

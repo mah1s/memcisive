@@ -16,6 +16,7 @@ wheels/
 .env
 *.pem
 bedrock-api-key*
+anthropic-api-key*
 
 # Old SQLite auth database (no longer used; safe to delete)
 auth.db

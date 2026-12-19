@@ -104,6 +104,71 @@ def get_embedding_model() -> str:
     return model
 
 
+DEFAULT_RERANK_MODEL = "cohere.rerank-v3-5:0"
+SUPPORTED_RERANK_MODEL_PREFIX = "cohere.rerank-v3-5"
+
+
+def get_rerank_model() -> str:
+    """Bedrock id of the rerank model. Only Cohere Rerank 3.5 is supported."""
+    model = os.getenv("MEMAI_RERANK_MODEL", "").strip() or DEFAULT_RERANK_MODEL
+    if not model.startswith(SUPPORTED_RERANK_MODEL_PREFIX):
+        raise RuntimeError(
+            f"MEMAI_RERANK_MODEL must be a Cohere Rerank 3.5 model "
+            f"(e.g. {DEFAULT_RERANK_MODEL}); got {model!r}."
+        )
+    return model
+
+
+# ---- Anthropic API (condensing) -------------------------------------------------
+
+DEFAULT_LLM_MODEL = "claude-haiku-5-5"
+_LLM_MODEL_PATTERN = re.compile(r"^claude-[a-z0-9-]+$")
+# Where Anthropic may process requests (the API's inference_geo). Unset: not sent,
+# so the API's default applies (anywhere). "us" keeps processing in the US (costs more).
+LLM_INFERENCE_GEOS = ("global", "us")
+
+
+def get_anthropic_api_key() -> str:
+    """Anthropic API key for condensing memories. From MEMAI_ANTHROPIC_API_KEY or its _FILE."""
+    key = (_read_secret("MEMAI_ANTHROPIC_API_KEY") or "").strip()
+    if not key:
+        raise RuntimeError(
+            "MEMAI_ANTHROPIC_API_KEY is not set. Create an API key in the Anthropic Console "
+            "(platform.claude.com > API keys) and set it, or MEMAI_ANTHROPIC_API_KEY_FILE."
+        )
+    return key
+
+
+def anthropic_api_key_configured() -> bool:
+    """Whether MEMAI_ANTHROPIC_API_KEY or its _FILE is set (not whether it is valid)."""
+    return any(os.getenv(name, "").strip()
+               for name in ("MEMAI_ANTHROPIC_API_KEY", "MEMAI_ANTHROPIC_API_KEY_FILE"))
+
+
+def get_llm_model() -> str:
+    """LLM (Anthropic API model id) that condenses memories."""
+    model = os.getenv("MEMAI_LLM_MODEL", "").strip() or DEFAULT_LLM_MODEL
+    if not _LLM_MODEL_PATTERN.fullmatch(model):
+        raise RuntimeError(
+            f"MEMAI_LLM_MODEL must be a model id on the Anthropic API "
+            f"(e.g. {DEFAULT_LLM_MODEL}); got {model!r}."
+        )
+    return model
+
+
+def get_llm_inference_geo() -> str | None:
+    """MEMAI_LLM_INFERENCE_GEO, or None (not sent: processed anywhere)."""
+    geo = os.getenv("MEMAI_LLM_INFERENCE_GEO", "").strip().lower()
+    if not geo:
+        return None
+    if geo not in LLM_INFERENCE_GEOS:
+        raise RuntimeError(
+            f"MEMAI_LLM_INFERENCE_GEO must be one of {', '.join(LLM_INFERENCE_GEOS)} "
+            f"(or unset for anywhere); got {geo!r}."
+        )
+    return geo
+
+
 DEFAULT_WORKER_CONCURRENCY = 4
 
 

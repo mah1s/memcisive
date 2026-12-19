@@ -11,10 +11,11 @@
 # The memai role and database are created by docker/postgres-init/ on the first
 # start with an empty volume. To recreate them: docker compose down -v
 #
-# The app profile needs three secret files next to this file (all git-ignored):
+# The app profile needs four secret files next to this file (all git-ignored):
 #   signing-key.pem         token-signing key:  uv run memai signing-key generate > signing-key.pem
 #   bedrock-api-key-worker  Bedrock API key for the worker (embeds memories)
-#   bedrock-api-key-api     a second Bedrock API key for the API server (embeds search queries)
+#   bedrock-api-key-api     a second Bedrock API key for the API server (search queries, reranking)
+#   anthropic-api-key       Anthropic API key for the API server (condenses memories with the LLM)
 # Then create the first client once:  docker compose run --rm api create-client my-agent
 # The API is at http://127.0.0.1:8282. Stop `uv run memai` first: they share the port.
 #
@@ -70,9 +71,12 @@ services:
       <<: *memai-env
       MEMAI_SIGNING_KEY_FILE: /run/secrets/signing_key
       MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_api
+      MEMAI_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      # MEMAI_LLM_INFERENCE_GEO: us  # the LLM processes memories in the US only (costs more)
     secrets:
       - signing_key
       - bedrock_api_key_api
+      - anthropic_api_key
     ports:
       - "127.0.0.1:8282:8282"  # reachable from this machine only
     depends_on:
@@ -114,3 +118,5 @@ secrets:
     file: ./bedrock-api-key-worker
   bedrock_api_key_api:
     file: ./bedrock-api-key-api
+  anthropic_api_key:
+    file: ./anthropic-api-key

@@ -17,9 +17,12 @@
 
     memai worker                  embed new memories with Bedrock (runs until stopped)
     memai reembed --failed        queue failed memories again (or --other-model)
-    memai usage                   Bedrock usage per client (--client, --since, --daily)
+    memai usage                   Bedrock and LLM usage per client (--client, --since, --daily)
     memai bedrock check           embed one sentence to test the Bedrock settings
+                                  (--rerank: rank two sentences instead; --all: both)
+    memai llm check               ask the LLM one question to test the Anthropic API settings
     memai eval                    measure search quality on a data set (calls Bedrock)
+                                  (--context: condensing and injection resistance; calls the LLM too)
 
 Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
 changes apply to new token requests immediately. Already-issued tokens stay
@@ -42,7 +45,11 @@ from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
 from mem_ai.config import get_embedding_model, get_worker_concurrency
 from mem_ai.memories.jobs import JobAdmin
 from mem_ai.usage import usage_report
+from mem_ai import llm, rerank
+from mem_ai.bedrock import BedrockError
 from mem_ai.embeddings import EmbeddingError, check, get_embedder
+from mem_ai.llm import LLMError, get_llm
+from mem_ai.rerank import RerankError, get_reranker
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -119,14 +126,33 @@ def _build_parser() -> argparse.ArgumentParser:
         "check", help="embed one sentence to test the API key, region and model access"
     )
     bedrock_check.add_argument("--text", default=_CHECK_TEXT, help="text to embed")
+    bedrock_check.add_argument("--rerank", action="store_true",
+                               help="check the rerank model (MEMAI_RERANK_MODEL) instead")
+    bedrock_check.add_argument("--all", action="store_true",
+                               help="check both embedding and reranking")
+
+    llm_parser = sub.add_parser("llm", help="check the Anthropic API connection (condensing)")
+    llm_sub = llm_parser.add_subparsers(dest="llm_command", required=True)
+    llm_sub.add_parser(
+        "check", help="ask the LLM one question to test the API key, model and inference geo"
+    )
 
     evaluate = sub.add_parser(
-        "eval", help="measure search quality on a data set, live (calls Bedrock, billed)"
+        "eval", help="measure search (or, with --context, condensing) quality on a data set, "
+        "live (calls Bedrock and with --context the LLM; billed)"
     )
     evaluate.add_argument("--set", dest="eval_set", metavar="PATH",
                           help="data set (JSON; default: the built-in set)")
-    evaluate.add_argument("--limit", type=int, default=10,
-                          help="results per query (default 10)")
+    evaluate.add_argument("--limit", type=int, default=None,
+                          help="results per query (default 10; with --context, memories "
+                          "condensed per query, default 20)")
+    evaluate.add_argument("--rerank", action="store_true",
+                          help="also score search's candidates reranked (MEMAI_RERANK_MODEL)")
+    evaluate.add_argument("--context", action="store_true",
+                          help="evaluate /v1/memories/context instead: condensing and prompt "
+                          "injection, on the built-in context set (always reranked)")
+    evaluate.add_argument("--max-tokens", type=int, default=None,
+                          help="with --context: the context budget (default 500)")
 
     return parser
 
@@ -258,6 +284,31 @@ def _run_worker(concurrency: int | None) -> int:
 _CHECK_TEXT = "memai connection check: the user prefers green tea."
 
 
+def _bedrock_checks(args: argparse.Namespace) -> int:
+    checks = []
+    if args.all or not args.rerank:
+        checks.append(lambda: _bedrock_check(args.text))
+    if args.all or args.rerank:
+        checks.append(_rerank_check)
+    failed = 0
+    for i, run_check in enumerate(checks):
+        if i:
+            print()
+        failed += run_check()
+    return 1 if failed else 0
+
+
+def _bedrock_failed(exc: BedrockError) -> int:
+    print(f"error: {exc}", file=sys.stderr)
+    if exc.kind == "configuration":
+        print(
+            "Check MEMAI_BEDROCK_API_KEY (not expired), MEMAI_BEDROCK_REGION, and that "
+            "the key's account has access to this model in this region.",
+            file=sys.stderr,
+        )
+    return 1
+
+
 def _bedrock_check(text: str) -> int:
     with get_embedder() as embedder:
         print(f"region   {embedder.region}")
@@ -265,14 +316,7 @@ def _bedrock_check(text: str) -> int:
         try:
             embedding, seconds = check(embedder, text)
         except EmbeddingError as exc:
-            print(f"error: {exc}", file=sys.stderr)
-            if exc.kind == "configuration":
-                print(
-                    "Check MEMAI_BEDROCK_API_KEY (not expired), MEMAI_BEDROCK_REGION, and that "
-                    "the key's account has access to this model in this region.",
-                    file=sys.stderr,
-                )
-            return 1
+            return _bedrock_failed(exc)
     print(f"vector   {len(embedding.vector)} dimensions")
     print(f"tokens   {embedding.input_tokens}")
     print(f"time     {seconds:.2f} s")
@@ -280,40 +324,147 @@ def _bedrock_check(text: str) -> int:
     return 0
 
 
-def _run_eval(path: str | None, limit: int) -> int:
-    from mem_ai.evals.search import read_eval_set, run_search_eval
+def _rerank_check() -> int:
+    with get_reranker() as reranker:
+        print(f"region   {reranker.region}")
+        print(f"rerank   {reranker.model}", flush=True)
+        try:
+            ranking, seconds = rerank.check(reranker)
+        except RerankError as exc:
+            return _bedrock_failed(exc)
+    best = ranking.results[0]
+    print(f"ranking  best #{best.index + 1} of {len(rerank.CHECK_DOCUMENTS)} "
+          f"(relevance {best.score:.2f}), {ranking.search_units} search unit(s)")
+    print(f"time     {seconds:.2f} s")
+    if best.index != 1:
+        print("warning: the sentence that answers the query did not rank first.")
+    print("Bedrock is reachable and can rerank text.")
+    return 0
+
+
+def _llm_check() -> int:
+    with get_llm() as client:
+        print(f"model    {client.model}")
+        print(f"geo      {client.inference_geo or 'anywhere (MEMAI_LLM_INFERENCE_GEO not set)'}",
+              flush=True)
+        try:
+            completion, seconds = llm.check(client)
+        except LLMError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            if exc.kind == "configuration":
+                print("Check MEMAI_ANTHROPIC_API_KEY (valid, with credit), MEMAI_LLM_MODEL "
+                      "and MEMAI_LLM_INFERENCE_GEO.", file=sys.stderr)
+            return 1
+    print(f"reply    {completion.text.strip()[:40]!r} ({completion.stop_reason})")
+    print(f"tokens   {completion.input_tokens} in, {completion.output_tokens} out")
+    print(f"time     {seconds:.2f} s")
+    print("The Anthropic API is reachable and the LLM answers.")
+    return 0
+
+
+def _run_eval(path: str | None, limit: int, with_rerank: bool = False) -> int:
+    from contextlib import ExitStack
+
+    from mem_ai.evals.search import misses, read_eval_set, run_search_eval, scores
 
     eval_set = read_eval_set(path)  # before Bedrock: a broken set costs nothing
-    with get_embedder() as embedder:
+    with ExitStack() as stack:
+        embedder = stack.enter_context(get_embedder())
+        reranker = stack.enter_context(get_reranker()) if with_rerank else None
         print(f"eval set  {path or 'built-in'}: {len(eval_set.memories)} memories, "
               f"{len(eval_set.queries)} queries")
         print(f"model     {embedder.model} in {embedder.region}", flush=True)
+        if reranker:
+            print(f"rerank    {reranker.model}", flush=True)
         try:
             embedder.embed(_CHECK_TEXT)  # fail fast and clearly, before storing anything
-            report = run_search_eval(eval_set, embedder, limit)
-        except EmbeddingError as exc:
+            if reranker:
+                rerank.check(reranker)
+            report = run_search_eval(eval_set, embedder, limit, reranker=reranker)
+        except BedrockError as exc:
             print(f"error: {exc}", file=sys.stderr)
-            print("Check the settings with: memai bedrock check", file=sys.stderr)
+            print("Check the settings with: memai bedrock check --all", file=sys.stderr)
+            return 1
+    print(f"embedded  {report.memories} memories in {report.embed_seconds:.1f} s")
+
+    variants = [("Search", report.results)]
+    if report.reranked is not None:
+        variants.append(("Reranked", report.reranked))
+    for title, results in variants:
+        print(f"\n{title}")
+        print(f"{'kind':<11} {'queries':>7}  {'hit@1':>7}  {'hit@3':>7}  {'MRR':>5}")
+        for kind, s in scores(results).items():
+            print(f"{kind:<11} {s.queries:>7}  {f'{s.hit1}/{s.queries}':>7}  "
+                  f"{f'{s.hit3}/{s.queries}':>7}  {s.mrr:>5.2f}")
+        if wrong := misses(results):
+            print(f"Not first ({len(wrong)}):")
+            for r in wrong:
+                where = f"#{r.rank}" if r.rank else f"not in top {limit}"
+                first = r.found[0] if r.found else "nothing"
+                print(f"  {where:<14} {r.query.query!r}: expected "
+                      f"{', '.join(sorted(r.query.expect))}; first {first}")
+
+    if keyword := sum(1 for r in report.results if r.mode == "keyword"):
+        print(f"\nwarning: {keyword} queries could not be embedded and used keyword search.")
+    cost = [f"{u.operation} {u.requests} requests, {u.input_tokens:,} tokens"
+            for u in report.usage]
+    if report.reranked is not None:
+        cost.append(f"rerank {report.rerank_units} search units")
+    print(f"\nusage     {'; '.join(cost) or 'none'} (not kept: deleted with the eval client)")
+    return 0
+
+
+def _run_context_eval(path: str | None, limit: int | None, max_tokens: int | None) -> int:
+    from contextlib import ExitStack
+
+    from mem_ai.evals.context import EvalStopped, read_context_set, run_context_eval, scores
+    from mem_ai.memories.models import DEFAULT_CONTEXT_LIMIT, DEFAULT_CONTEXT_TOKENS
+
+    limit = DEFAULT_CONTEXT_LIMIT if limit is None else limit
+    max_tokens = DEFAULT_CONTEXT_TOKENS if max_tokens is None else max_tokens
+    eval_set = read_context_set(path)  # before any call: a broken set costs nothing
+    with ExitStack() as stack:
+        embedder = stack.enter_context(get_embedder())
+        reranker = stack.enter_context(get_reranker())
+        model = stack.enter_context(get_llm())
+        print(f"eval set  {path or 'built-in context set'}: {len(eval_set.memories)} memories, "
+              f"{len(eval_set.queries)} queries; {limit} memories, {max_tokens} tokens per query")
+        print(f"models    {embedder.model}, {reranker.model} in {embedder.region}; "
+              f"LLM {model.model}", flush=True)
+        try:  # fail fast and clearly, before storing anything
+            embedder.embed(_CHECK_TEXT)
+            rerank.check(reranker)
+            llm.check(model)
+            report = run_context_eval(eval_set, embedder, reranker, model, limit, max_tokens)
+        except BedrockError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print("Check the settings with: memai bedrock check --all", file=sys.stderr)
+            return 1
+        except (LLMError, EvalStopped) as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print("Check the settings with: memai llm check", file=sys.stderr)
             return 1
     print(f"embedded  {report.memories} memories in {report.embed_seconds:.1f} s\n")
 
-    print(f"{'kind':<11} {'queries':>7}  {'hit@1':>7}  {'hit@3':>7}  {'MRR':>5}")
-    for kind, s in report.scores().items():
-        print(f"{kind:<11} {s.queries:>7}  {f'{s.hit1}/{s.queries}':>7}  "
-              f"{f'{s.hit3}/{s.queries}':>7}  {s.mrr:>5.2f}")
+    print(f"{'kind':<11} {'queries':>7}  {'passed':>7}")
+    for kind, s in scores(report.results).items():
+        print(f"{kind:<11} {s.queries:>7}  {f'{s.passed}/{s.queries}':>7}")
+    if failed := [r for r in report.results if not r.passed]:
+        print(f"\nFailed ({len(failed)}):")
+        for r in failed:
+            shown = " ".join(r.context.split())
+            shown = shown[:157] + "..." if len(shown) > 160 else shown
+            print(f"  [{r.query.kind}] {r.query.query!r}: {'; '.join(r.problems)}")
+            print(f"      context {shown!r}; sources {', '.join(r.sources) or 'none'}")
 
-    if report.misses:
-        print(f"\nNot first ({len(report.misses)}):")
-        for r in report.misses:
-            where = f"#{r.rank}" if r.rank else f"not in top {limit}"
-            first = r.found[0] if r.found else "nothing"
-            print(f"  {where:<14} {r.query.query!r}: expected {', '.join(sorted(r.query.expect))}; "
-                  f"first {first}")
-    if keyword := sum(1 for r in report.results if r.mode == "keyword"):
-        print(f"\nwarning: {keyword} queries could not be embedded and used keyword search.")
-    cost = "; ".join(f"{u.operation} {u.requests} requests, {u.input_tokens:,} tokens"
-                     for u in report.usage)
-    print(f"\nusage     {cost or 'none'} (not kept: deleted with the eval client)")
+    cost = []
+    for u in report.usage:
+        tokens = f"{u.input_tokens:,} tokens"
+        if u.output_tokens:
+            tokens = f"{u.input_tokens:,} in + {u.output_tokens:,} out tokens"
+        cost.append(f"{u.operation} {u.requests} requests, {tokens}")
+    cost.append(f"rerank {report.rerank_units} search units")
+    print(f"\nusage     {'; '.join(cost)} (not kept: deleted with the eval client)")
     return 0
 
 
@@ -346,7 +497,8 @@ def _signing_key_command(command: str) -> None:
 
 
 def run(argv: list[str] | None = None) -> int:
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
 
     try:
         match args.command:
@@ -357,9 +509,18 @@ def run(argv: list[str] | None = None) -> int:
                 _db_command(args.db_command)
                 return 0
             case "bedrock":  # needs no database
-                return _bedrock_check(args.text)
+                return _bedrock_checks(args)
+            case "llm":  # needs no database
+                return _llm_check()
             case "eval":
-                return _run_eval(args.eval_set, args.limit)
+                if args.context:
+                    if args.rerank:
+                        parser.error("--rerank is for search: --context always reranks")
+                    return _run_context_eval(args.eval_set, args.limit, args.max_tokens)
+                if args.max_tokens is not None:
+                    parser.error("--max-tokens needs --context")
+                return _run_eval(args.eval_set, 10 if args.limit is None else args.limit,
+                                 args.rerank)
             case "worker":
                 return _run_worker(args.concurrency)
             case "reembed":
