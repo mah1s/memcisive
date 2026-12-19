@@ -1,0 +1,29 @@
+# Prometheus for the compose stack (docker-compose.yml.example, profile "monitoring").
+# Scrapes every api and worker container on the compose network: DNS returns one
+# address per container, so scaled-out workers are found too.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  - job_name: memai-api
+    dns_sd_configs:
+      - names: [api]
+        type: A
+        port: 9464
+        refresh_interval: 30s
+
+  - job_name: memai-worker
+    dns_sd_configs:
+      - names: [worker]
+        type: A
+        port: 9464
+        refresh_interval: 30s
+
+  - job_name: prometheus
+    static_configs:
+      - targets: [localhost:9090]

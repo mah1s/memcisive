@@ -301,7 +301,7 @@ Changes apply on every API server within 60 seconds, without a restart. If the d
 
 ## Metrics
 
-With `MEMAI_METRICS_PORT` set, `memai serve` and `memai worker` serve Prometheus metrics at `http://<host>:<port>/metrics`, on a listener of their own, never the API port. Metrics need no token, so keep the port internal: the compose example serves them on port 9464 inside the compose network without publishing it. Labels never contain client ids, queries or memory text (per-client figures: `memai usage`).
+With `MEMAI_METRICS_PORT` set, `memai serve` and `memai worker` serve Prometheus metrics at `http://<host>:<port>/metrics`, on a listener of their own, never the API port. Metrics need no token, so keep the port internal: the compose example serves them on port 9464 inside the compose network without publishing it, and its optional `prometheus` service scrapes them (see [Docker](#docker)). Labels never contain client ids, queries or memory text (per-client figures: `memai usage`).
 
 | Metric | What |
 |---|---|
@@ -318,7 +318,7 @@ With `MEMAI_METRICS_PORT` set, `memai serve` and `memai worker` serve Prometheus
 | `memai_db_pool_connections{state}`, `memai_db_pool_max`, `memai_db_pool_requests_waiting` | This process's database connections. |
 | `memai_info{role}` | `serve` or `worker`. Plus the standard `process_*` and `python_*` metrics. |
 
-A metric of the other role (e.g. `memai_worker_paused` on an API server) is reported as 0. Suggested alerts:
+A metric of the other role (e.g. `memai_worker_paused` on an API server) is reported as 0. Suggested alerts (ready-made as Prometheus rules in [docker/prometheus/alerts.yml](docker/prometheus/alerts.yml)):
 
 - `max(memai_embedding_queue_oldest_unclaimed_seconds) > 300`: memories wait for embedding; is a worker running?
 - `max(memai_worker_paused) == 1`: Bedrock refuses the worker's key or model.
@@ -460,6 +460,7 @@ docker compose run --rm api create-client my-agent    # first time only: prints 
 | `migrate` | `memai db upgrade` | Runs once on every `up`, then exits; `api` and `worker` start after it succeeds. |
 | `api` | `memai serve` | `http://127.0.0.1:8282` (reachable from this machine only). Stop `uv run memai` first: same port. |
 | `worker` | `memai worker` | More workers: `docker compose --profile app up -d --scale worker=2`. |
+| `prometheus` | Prometheus | Only with the `monitoring` profile: `docker compose --profile app --profile monitoring up -d`. UI at `http://127.0.0.1:9090` (no login, this machine only). Scrapes every `api` and `worker` container, also scaled ones, every 15 s; keeps 15 days in the `prometheus-data` volume. The [alert rules](docker/prometheus/alerts.yml) show under Alerts; add an Alertmanager to be notified. |
 
 - The four key files are git-ignored and mounted as Docker secrets (`/run/secrets/…`, passed as `*_FILE` settings); they never enter the image. Use two different Bedrock keys for the API server and the worker (see [Embeddings](#embeddings)). To keep the LLM's processing in the US, uncomment `MEMAI_LLM_INFERENCE_GEO: us` in the `api` service.
 - The services run with `MEMAI_ENV=production`: API docs are hidden, and memai refuses a superuser database role.
