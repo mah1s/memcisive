@@ -19,6 +19,7 @@
     memai reembed --failed        queue failed memories again (or --other-model)
     memai usage                   Bedrock usage per client (--client, --since, --daily)
     memai bedrock check           embed one sentence to test the Bedrock settings
+    memai eval                    measure search quality on a data set (calls Bedrock)
 
 Clients live in PostgreSQL (MEMAI_DATABASE_URL), shared by every memai server;
 changes apply to new token requests immediately. Already-issued tokens stay
@@ -118,6 +119,14 @@ def _build_parser() -> argparse.ArgumentParser:
         "check", help="embed one sentence to test the API key, region and model access"
     )
     bedrock_check.add_argument("--text", default=_CHECK_TEXT, help="text to embed")
+
+    evaluate = sub.add_parser(
+        "eval", help="measure search quality on a data set, live (calls Bedrock, billed)"
+    )
+    evaluate.add_argument("--set", dest="eval_set", metavar="PATH",
+                          help="data set (JSON; default: the built-in set)")
+    evaluate.add_argument("--limit", type=int, default=10,
+                          help="results per query (default 10)")
 
     return parser
 
@@ -271,6 +280,43 @@ def _bedrock_check(text: str) -> int:
     return 0
 
 
+def _run_eval(path: str | None, limit: int) -> int:
+    from mem_ai.evals.search import read_eval_set, run_search_eval
+
+    eval_set = read_eval_set(path)  # before Bedrock: a broken set costs nothing
+    with get_embedder() as embedder:
+        print(f"eval set  {path or 'built-in'}: {len(eval_set.memories)} memories, "
+              f"{len(eval_set.queries)} queries")
+        print(f"model     {embedder.model} in {embedder.region}", flush=True)
+        try:
+            embedder.embed(_CHECK_TEXT)  # fail fast and clearly, before storing anything
+            report = run_search_eval(eval_set, embedder, limit)
+        except EmbeddingError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            print("Check the settings with: memai bedrock check", file=sys.stderr)
+            return 1
+    print(f"embedded  {report.memories} memories in {report.embed_seconds:.1f} s\n")
+
+    print(f"{'kind':<11} {'queries':>7}  {'hit@1':>7}  {'hit@3':>7}  {'MRR':>5}")
+    for kind, s in report.scores().items():
+        print(f"{kind:<11} {s.queries:>7}  {f'{s.hit1}/{s.queries}':>7}  "
+              f"{f'{s.hit3}/{s.queries}':>7}  {s.mrr:>5.2f}")
+
+    if report.misses:
+        print(f"\nNot first ({len(report.misses)}):")
+        for r in report.misses:
+            where = f"#{r.rank}" if r.rank else f"not in top {limit}"
+            first = r.found[0] if r.found else "nothing"
+            print(f"  {where:<14} {r.query.query!r}: expected {', '.join(sorted(r.query.expect))}; "
+                  f"first {first}")
+    if keyword := sum(1 for r in report.results if r.mode == "keyword"):
+        print(f"\nwarning: {keyword} queries could not be embedded and used keyword search.")
+    cost = "; ".join(f"{u.operation} {u.requests} requests, {u.input_tokens:,} tokens"
+                     for u in report.usage)
+    print(f"\nusage     {cost or 'none'} (not kept: deleted with the eval client)")
+    return 0
+
+
 def _yes_no(value: bool) -> str:
     return "yes" if value else "no"
 
@@ -312,6 +358,8 @@ def run(argv: list[str] | None = None) -> int:
                 return 0
             case "bedrock":  # needs no database
                 return _bedrock_check(args.text)
+            case "eval":
+                return _run_eval(args.eval_set, args.limit)
             case "worker":
                 return _run_worker(args.concurrency)
             case "reembed":

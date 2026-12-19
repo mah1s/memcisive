@@ -66,25 +66,27 @@ class EmbeddingJobs:
 
     # ---- claiming -------------------------------------------------------
 
-    def claim(self, limit: int) -> list[Job]:
-        """Lease up to `limit` due jobs, oldest first. Jobs other workers hold are skipped."""
+    def claim(self, limit: int, client_id: str | None = None) -> list[Job]:
+        """Lease up to `limit` due jobs, oldest first. Jobs other workers hold are skipped.
+        With client_id, only that client's jobs (for `memai eval`)."""
         if limit < 1:
             return []
         with self._pool.connection() as conn:
             rows = conn.execute(
                 """
                 UPDATE embedding_jobs
-                SET attempts = attempts + 1, run_after = now() + %s
+                SET attempts = attempts + 1, run_after = now() + %(lease)s
                 WHERE memory_id IN (
                     SELECT memory_id FROM embedding_jobs
                     WHERE run_after <= now()
+                      AND (%(client)s::text IS NULL OR client_id = %(client)s)
                     ORDER BY run_after
-                    LIMIT %s
+                    LIMIT %(limit)s
                     FOR UPDATE SKIP LOCKED
                 )
                 RETURNING memory_id, client_id, attempts
                 """,
-                (LEASE, limit),
+                {"lease": LEASE, "limit": limit, "client": client_id},
             ).fetchall()
         return [Job(*row) for row in rows]
 

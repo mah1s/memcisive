@@ -34,6 +34,7 @@ memai runs as two separate, long-running services from the same installation:
 | `memai serve` (or `memai`) | The HTTP API: stores memories and queues them for embedding. | database, signing key, Bedrock API key (to embed search queries) |
 | `memai worker` | Embeds queued memories with Amazon Bedrock, then marks them `ready`. Stops cleanly on Ctrl+C / `SIGTERM`, finishing the memories in hand. | database, Bedrock API key |
 | `memai bedrock check` | Embeds one test sentence to check the Bedrock key, region and model access. | Bedrock API key |
+| `memai eval` | Measures search quality on a built-in data set (see [Measuring search quality](#measuring-search-quality)). Run by hand; calls Bedrock. | database, Bedrock API key |
 
 Docker Compose can run both, plus PostgreSQL and the migrations, with one command: see [Docker](#docker). Setting up the Bedrock key, the embedding queue and usage reports are in [Embeddings](#embeddings).
 
@@ -234,6 +235,22 @@ Authentication is checked before the request body, so unauthenticated callers ge
 | `memai usage` | Bedrock requests and tokens per client, this month (UTC). Options: `--client ID`, `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--daily`. |
 
 `reembed` also takes `--client ID`. Usage is counted for every Bedrock call that succeeded, including calls for memories that later failed, since Bedrock bills those too. A deleted client's usage is deleted with it.
+
+### Measuring search quality
+
+`memai eval` measures how often search finds the right memory, on a built-in data set: 42 memories of one fictional user, with look-alikes meant to confuse search, and 42 questions, each naming the memories that answer it. Run it before and after changing search or the embedding model:
+
+```sh
+uv run memai eval
+# kind        queries    hit@1    hit@3    MRR
+# paraphrase       32    …/32     …/32    0.…
+# exact            10    …/10     …/10    0.…
+```
+
+- `hit@1`: questions whose first result answers them. `hit@3`: an answer among the first three. `MRR`: the average of 1 / position of the first answer. Questions not answered first are listed with what came first instead.
+- `paraphrase` questions share few words with their answer; `exact` ones name something specific (a name, a product).
+- It calls Bedrock (about 85 embeddings per run) and needs the database. It stores the memories for a temporary client, embeds them itself (other clients' queued memories are left to the worker), and deletes the client afterwards, with its usage; the cost is printed instead. Only the client's id stays in the list of deleted ids.
+- `--set PATH` runs your own data set (same JSON format as `src/mem_ai/evals/search.json`); `--limit N` sets the results per question (default 10).
 
 ## Docker
 
