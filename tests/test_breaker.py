@@ -174,8 +174,9 @@ def token(api, store):
 
 
 def search(api, token):
-    return api.post("/v1/memories/search", json={"query": "green tea"},
-                    headers=bearer(token)).json()
+    r = api.post("/v1/memories/search", json={"query": "green tea"}, headers=bearer(token))
+    assert r.status_code == 200, r.json()
+    return r.json()
 
 
 def context(api, token):

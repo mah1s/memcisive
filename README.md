@@ -66,6 +66,8 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 | `MEMAI_ANTHROPIC_API_KEY` / `MEMAI_ANTHROPIC_API_KEY_FILE` | **Required by `memai serve` outside development**, to condense memories with the LLM (workers don't need it). Anthropic API key (platform.claude.com > API keys), or a path to a file containing it. Memory text sent for condensing is processed by Anthropic, outside AWS. In development, without it, memories aren't condensed. Check it with `memai llm check`. |
 | `MEMAI_LLM_MODEL` | LLM for condensing (Anthropic API model id). Default `claude-haiku-5-5`. |
 | `MEMAI_LLM_INFERENCE_GEO` | Where Anthropic may process condensing requests. Unset (default): anywhere. `us`: in the US only, at a higher price. |
+| `MEMAI_RATE_LIMIT` | API requests per minute per client, on each API server, 0–1000000; `0` turns it off. Default `600`. See [Limits](#limits). |
+| `MEMAI_CONTEXT_RATE_LIMIT` | `/v1/memories/context` requests per minute per client (each calls the LLM), on top of `MEMAI_RATE_LIMIT`; `0` turns it off. Default `60`. |
 | `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
 | `MEMAI_LOG_FORMAT` | `json` (one JSON object per line, for log collectors) or `text`. Default `text` in development, `json` otherwise. See [Logs](#logs). |
 | `MEMAI_LOG_LEVEL` | `DEBUG`, `INFO` (default), `WARNING` or `ERROR`. |
@@ -116,7 +118,8 @@ Each client (agent, script, service) gets its own key. The database stores only 
 | Command | Effect |
 |---|---|
 | `memai create-client ID [--scopes a,b]` | Add a client and print its key. Default scopes: `memory:read,memory:write`. |
-| `memai list-clients` | Show clients, status, scopes, number of valid keys and when a key was last used. |
+| `memai list-clients` | Show clients, status, scopes, number of valid keys, when a key was last used, and limits that differ from the defaults. |
+| `memai set-limits ID [options]` | Set a client's rate limits and quotas, or show them and this month's usage. See [Limits](#limits). |
 | `memai rotate-key ID` | Add a new key; the old one keeps working so the client can switch over. |
 | `memai revoke-old-keys ID` | Revoke all but the newest key. Revoked keys stay in the database as an audit trail. |
 | `memai disable-client ID` / `enable-client ID` | Revoke or restore a client without affecting others. |
@@ -237,10 +240,48 @@ Every error response has the same shape:
 | 405 | `method_not_allowed` | Wrong HTTP method |
 | 409 | `idempotency_conflict` | `Idempotency-Key` already used for a different memory |
 | 422 | `invalid_request` | Malformed JSON, invalid body, query parameter or header. `details` lists each problem's location and message. |
+| 429 | `rate_limited` | Too many requests from this client per minute. `details` has `limit`, `window` and `bucket` (`requests` or `context`); `Retry-After` says when to try again. See [Limits](#limits). |
+| 429 | `quota_exceeded` | A quota of this client is used up. `details` has `quota`, `limit` and `used`; for monthly quotas `Retry-After` runs until the next month. |
 | 500 | `server_error` | Unexpected server error (details are logged, not returned) |
 | 503 | `service_unavailable` | Database unreachable. Includes `Retry-After`. |
 
 Authentication is checked before the request body, so unauthenticated callers get `401`, never `422`.
+
+## Limits
+
+Each client has **rate limits**, on by default, and optional **quotas**, so one client can't use up the Bedrock or LLM budget for everyone.
+
+**Rate limits** count requests per minute per client:
+
+- Every `/v1` data request counts against `MEMAI_RATE_LIMIT` (default 600 per minute). `/v1/memories/context` also counts against `MEMAI_CONTEXT_RATE_LIMIT` (default 60), since each one calls the LLM. `/v1/auth/token`, `/health` and `/ready` aren't counted.
+- Short bursts up to the limit are fine; the allowance refills evenly over the minute.
+- Over the limit: `429 rate_limited` with `Retry-After` (seconds). Clients should wait that long, not retry at once.
+- Counted in each API server's memory: with several API servers behind a load balancer, a client can get up to that many times the limit.
+
+**Quotas** are off unless set for a client:
+
+| Quota | Checked when | Resets |
+|---|---|---|
+| Stored memories | Adding a memory | Never; deleting memories frees it |
+| Embedding tokens per month | Adding a memory | 1st of the month, 00:00 UTC |
+| LLM tokens for condensing per month (input + output) | `/v1/memories/context` | 1st of the month, 00:00 UTC |
+
+Over a quota: `429 quota_exceeded`. Reading, searching and deleting still work. Usage is the figure `memai usage` shows; each API server reads it at most once a minute, so a client can go slightly over a monthly quota before being refused.
+
+Set limits per client with `memai set-limits`:
+
+```sh
+memai set-limits my-agent --rate 100 --context-rate off --max-memories 10000 --condense-tokens 2000000
+memai set-limits my-agent                    # show its limits and this month's usage
+memai set-limits my-agent --rate default --max-memories none   # back to the defaults
+```
+
+| Option | Values |
+|---|---|
+| `--rate`, `--context-rate` | Requests per minute, `off` (no limit) or `default` (the server's setting). |
+| `--max-memories`, `--embed-tokens`, `--condense-tokens` | A positive number (`10,000` is fine) or `none` (no quota). |
+
+Changes apply on every API server within 60 seconds, without a restart. If the database can't be read for limits, the server defaults apply and no quota is enforced.
 
 ## Logs
 
@@ -267,6 +308,7 @@ With `MEMAI_METRICS_PORT` set, `memai serve` and `memai worker` serve Prometheus
 | `memai_contexts_total{outcome, reason}` | `/context` results: `condensed`, `empty` (`no_hits`, `nothing_relevant`, `uncited`) or `uncondensed` (`llm_error`, `breaker_open`, `deadline`, `stopped`, `bad_answer`, `repeats_instructions`, `no_llm`). |
 | `memai_outside_call_duration_seconds{service, outcome}` | Calls to `bedrock_embed`, `bedrock_rerank` and `anthropic`, with outcome `ok`, `transient`, `configuration` or `input`. |
 | `memai_breaker_state{service}`, `memai_outside_calls_skipped_total{service}` | API server's circuit breakers (see [When Bedrock or the LLM fails](#when-bedrock-or-the-llm-fails)): 0 closed, 1 open, 2 half-open; calls skipped while open. |
+| `memai_rate_limited_total{bucket}`, `memai_quota_exceeded_total{quota}` | Requests refused by a [rate limit](#limits) (`requests`, `context`) or a quota (`max_memories`, `embed_tokens_per_month`, `condense_tokens_per_month`). |
 | `memai_usage_requests_total{operation, model}`, `memai_usage_tokens_total{operation, model, direction}` | What is billed, as recorded for `memai usage`. |
 | `memai_worker_jobs_total{outcome}`, `memai_worker_chunks_total{source}`, `memai_worker_paused` | Worker: memories `ready`, `retry`, `failed`, `paused`, `lost`, `gone`; chunks `embedded` or `reused`; 1 while paused because Bedrock refused the key. |
 | `memai_embedding_queue_jobs{state}`, `memai_embedding_queue_oldest_unclaimed_seconds`, `memai_embedding_queue_up` | The queue, read from the database at scrape time (cached 10 s). Every instance reports the same queue: use `max()`. |
@@ -281,6 +323,7 @@ A metric of the other role (e.g. `memai_worker_paused` on an API server) is repo
 - `max(memai_breaker_state) >= 1` for minutes: an outside service keeps failing; requests are answered with fallbacks.
 - A rising share of `memai_searches_total{mode="keyword"}`, `{rerank="fallback"}` or `memai_contexts_total{outcome="uncondensed"}`: searches and contexts are degraded (Bedrock or LLM failing or throttled).
 - `memai_db_pool_requests_waiting > 0` for minutes: the database pool is too small for the load.
+- `rate(memai_rate_limited_total[5m])` or `rate(memai_quota_exceeded_total[5m])` above zero for long: a client is being refused (find it with `memai usage` and the access logs' `client_id` on 429s).
 
 ## When Bedrock or the LLM fails
 

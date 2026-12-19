@@ -8,6 +8,7 @@
     memai disable-client ID       reject the client's keys
     memai enable-client ID        accept them again
     memai delete-client ID --yes  delete a client, its keys and all its memories
+    memai set-limits ID [...]     show or change a client's rate limits and quotas
 
     memai signing-key generate    print a new token-signing private key (PEM)
     memai signing-key info        show the configured signing keys' ids
@@ -70,6 +71,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("list-clients", help="list clients")
+
+    set_limits = sub.add_parser(
+        "set-limits", help="show (no options) or change a client's rate limits and quotas")
+    set_limits.add_argument("client_id")
+    for flag, what in [("--rate", "requests per minute"),
+                       ("--context-rate", "/context requests per minute")]:
+        set_limits.add_argument(flag, metavar="N|off|default",
+                                help=f"{what}; off = no limit, default = the server's setting")
+    for flag, what in [("--max-memories", "stored memories"),
+                       ("--embed-tokens", "embedding tokens per month"),
+                       ("--condense-tokens", "LLM tokens for condensing per month")]:
+        set_limits.add_argument(flag, metavar="N|none", help=f"quota: {what}; none = no quota")
 
     for name, help_text in [
         ("rotate-key", "add a new key to a client; old keys keep working"),
@@ -471,6 +484,81 @@ def _run_context_eval(path: str | None, limit: int | None, max_tokens: int | Non
     return 0
 
 
+_LIMIT_FLAGS = {  # option -> (column, kind)
+    "rate": ("requests_per_minute", "rate"),
+    "context_rate": ("context_requests_per_minute", "rate"),
+    "max_memories": ("max_memories", "quota"),
+    "embed_tokens": ("embed_tokens_per_month", "quota"),
+    "condense_tokens": ("condense_tokens_per_month", "quota"),
+}
+
+
+def _limit_value(flag: str, raw: str, kind: str) -> int | None:
+    word = raw.strip().lower()
+    if kind == "rate" and word == "default":
+        return None
+    if kind == "rate" and word == "off":
+        return 0
+    if kind == "quota" and word == "none":
+        return None
+    try:
+        value = int(word.replace(",", "").replace("_", ""))
+    except ValueError:
+        value = 0
+    if value <= 0:
+        allowed = "a positive number, off or default" if kind == "rate" else "a positive number or none"
+        raise ValueError(f"--{flag.replace('_', '-')} must be {allowed}; got {raw!r}.")
+    return value
+
+
+def _set_limits(args: argparse.Namespace) -> int:
+    from mem_ai.limits import CACHE_SECONDS, LimitStore
+
+    limit_store = LimitStore(db.get_pool())
+    changes = {column: _limit_value(flag, getattr(args, flag), kind)
+               for flag, (column, kind) in _LIMIT_FLAGS.items()
+               if getattr(args, flag) is not None}
+    if changes:
+        limits = limit_store.set(args.client_id, **changes)
+    else:
+        if args.client_id not in {c.id for c in get_client_store().all()}:
+            raise ValueError(f"No client {args.client_id!r}.")
+        limits = limit_store.get(args.client_id)
+    used = limit_store.used(args.client_id)
+
+    def rate(column: str) -> str:
+        value = getattr(limits, column)
+        effective = limits.effective_rate(column)
+        shown = f"{effective:,} per minute" if effective else "no limit"
+        return f"{shown} ({'set' if value is not None else 'server default'})"
+
+    def quota(column: str, amount: int, unit: str) -> str:
+        value = getattr(limits, column)
+        return f"{'no quota' if value is None else f'{value:,}'}; {amount:,} {unit}"
+
+    print(f"Limits of {args.client_id!r}:")
+    print(f"  requests          {rate('requests_per_minute')}")
+    print(f"  context requests  {rate('context_requests_per_minute')}")
+    print(f"  memories          {quota('max_memories', used.memories, 'stored')}")
+    print(f"  embed tokens      {quota('embed_tokens_per_month', used.embed_tokens, 'this month')}")
+    print(f"  condense tokens   "
+          f"{quota('condense_tokens_per_month', used.condense_tokens, 'this month')}")
+    if changes:
+        print(f"Changes apply on every API server within {CACHE_SECONDS:.0f} s.")
+    return 0
+
+
+def _limits_summary(limits) -> str:
+    parts = []
+    for flag, (column, kind) in _LIMIT_FLAGS.items():
+        value = getattr(limits, column)
+        if value is None:
+            continue
+        name = flag.replace("_", "-")
+        parts.append(f"{name}:off" if kind == "rate" and value == 0 else f"{name}:{value}")
+    return ",".join(parts) or "default"
+
+
 def _yes_no(value: bool) -> str:
     return "yes" if value else "no"
 
@@ -549,17 +637,23 @@ def run(argv: list[str] | None = None) -> int:
                 )
                 _print_key(args.client_id, store.create(args.client_id, scopes))
             case "list-clients":
+                from mem_ai.limits import LimitStore
+
                 clients = store.all()
                 if not clients:
                     print("No clients yet. Create one with: memai create-client <client-id>")
+                limit_store = LimitStore(db.get_pool())
                 for c in clients:
                     state = "active" if c.active else "disabled"
                     n_keys, last_used = store.key_summary(c.id)
                     print(
                         f"{c.id:<24} {state:<9} keys={n_keys} "
                         f"scopes={','.join(c.scopes)} created={c.created_at} "
-                        f"last_used={last_used or 'never'}"
+                        f"last_used={last_used or 'never'} "
+                        f"limits={_limits_summary(limit_store.get(c.id))}"
                     )
+            case "set-limits":
+                return _set_limits(args)
             case "rotate-key":
                 _print_key(args.client_id, store.rotate_key(args.client_id))
                 print("\nOld keys still work. After the client switches, run:")

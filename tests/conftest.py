@@ -24,7 +24,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from mem_ai import db, logs
+from mem_ai import db, limits, logs
 from mem_ai.breaker import reset_breakers
 from mem_ai.llm import close_process_llms
 from mem_ai.memories.query import close_query_embedders
@@ -40,6 +40,8 @@ TEST_APP_DB = "memai_test"
 # config.py loads .env at import time. Clear memai settings so a developer's
 # real .env (a real database or signing key) never leaks into tests.
 _MEMAI_VARS = (
+    "MEMAI_RATE_LIMIT",
+    "MEMAI_CONTEXT_RATE_LIMIT",
     "MEMAI_METRICS_PORT",
     "MEMAI_METRICS_HOST",
     "MEMAI_LOG_FORMAT",
@@ -241,6 +243,7 @@ def isolated_env(monkeypatch, signing_key, migrated_database):
     truncate_all(migrated_database)
     logs.reset_throttle()  # a warning throttled in one test must not hide it in the next
     reset_breakers()  # nor an open breaker skip calls in the next
+    limits.reset()  # nor one test's requests count against the next one's rate limit
     root_level = logging.getLogger().level
     yield
     logs.remove_handlers()

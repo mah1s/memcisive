@@ -24,6 +24,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 from mem_ai import config, metrics
 from mem_ai.auth import Client, require_scope
 from mem_ai.errors import APIError, error_responses
+from mem_ai.limits import enforce_context_limits, enforce_memory_quotas
 from mem_ai.memories.models import (
     DEFAULT_PAGE_SIZE,
     MAX_IDEMPOTENCY_KEY_LENGTH,
@@ -125,8 +126,9 @@ def _parse_metadata_filter(raw: str) -> dict[str, Any]:
     response_model=Memory,
     responses={
         200: {"model": Memory, "description": "Repeated request: the memory it created before."},
-        **error_responses(401, 403, 409, 422),
+        **error_responses(401, 403, 409, 422, 429),
     },
+    dependencies=[Depends(enforce_memory_quotas)],
 )
 def create_memory(
     memory: MemoryCreate,
@@ -266,7 +268,8 @@ def search_memories(
 
 
 @router.post("/memories/context", response_model=ContextResponse,
-             responses=error_responses(401, 403, 422))
+             responses=error_responses(401, 403, 422, 429),
+             dependencies=[Depends(enforce_context_limits)])
 def memory_context(
     request: ContextRequest, client: Reader, store: Store, embedder: QueryEmbedding,
     reranker: Reranking, condenser: Condensing,

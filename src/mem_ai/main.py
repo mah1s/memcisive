@@ -34,11 +34,14 @@ from mem_ai.auth import (
 )
 from mem_ai.config import (
     docs_enabled,
+    get_context_rate_limit,
+    get_rate_limit,
     get_rerank_model,
     get_token_ttl,
     token_strict_mode,
 )
 from mem_ai.errors import APIError, error_responses, install_error_handlers
+from mem_ai.limits import enforce_rate_limit
 from mem_ai.logs import RequestLogMiddleware, throttled
 from mem_ai.memories.query import check_query_embedding, close_query_embedders
 from mem_ai.memories.routes import router as memories_router
@@ -104,7 +107,8 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestLogMiddleware)  # request ids and access lines
 
     # Protected endpoints: every route added here requires a valid access token.
-    protected = APIRouter(dependencies=[Depends(require_client)])
+    protected = APIRouter(dependencies=[Depends(require_client), Depends(enforce_rate_limit)],
+                          responses=error_responses(429))
     protected.include_router(memories_router)
 
     v1 = APIRouter(prefix=API_PREFIX, responses=error_responses(422))
@@ -126,6 +130,8 @@ def check_startup() -> None:
     get_keyring()  # signing key present and valid
     get_token_ttl()
     token_strict_mode()
+    get_rate_limit()  # rate-limit settings are valid
+    get_context_rate_limit()
     db.check_schema()  # reachable and fully migrated
     db.check_role()  # row-level security applies to the role memai connects as
     check_query_embedding()  # Bedrock settings for embedding search queries

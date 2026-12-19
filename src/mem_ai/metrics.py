@@ -15,6 +15,7 @@ API server:
   couldn't be embedded); rerank reranked | fallback (requested, failed or
   unavailable) | off (rerank: false)
 - memai_contexts_total{outcome, reason}: condensed | empty | uncondensed, and why
+- memai_rate_limited_total{bucket} (requests | context), memai_quota_exceeded_total{quota}
 
 Both:
 - memai_outside_call_duration_seconds{service, outcome}: bedrock_embed,
@@ -76,6 +77,11 @@ breaker_state = Gauge("memai_breaker_state",
 outside_calls_skipped = Counter("memai_outside_calls_skipped_total",
                                 "Calls skipped because the service's breaker was open.",
                                 ["service"])
+
+rate_limited = Counter("memai_rate_limited_total",
+                       "Requests refused with 429 rate_limited.", ["bucket"])
+quota_exceeded = Counter("memai_quota_exceeded_total",
+                         "Requests refused with 429 quota_exceeded.", ["quota"])
 
 usage_requests = Counter("memai_usage_requests_total", "Billed requests recorded.",
                          ["operation", "model"])

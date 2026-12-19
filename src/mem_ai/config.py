@@ -305,3 +305,32 @@ def get_metrics_host() -> str:
     """MEMAI_METRICS_HOST: address the metrics listener binds to. Default 127.0.0.1
     (this machine only); 0.0.0.0 inside a container, on a private network."""
     return os.getenv("MEMAI_METRICS_HOST", "").strip() or "127.0.0.1"
+
+
+DEFAULT_RATE_LIMIT = 600  # requests per minute per client, every /v1 data endpoint
+DEFAULT_CONTEXT_RATE_LIMIT = 60  # /v1/memories/context requests per minute per client
+
+
+def _rate(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 1_000_000:
+        raise RuntimeError(f"{name} must be a whole number of requests per minute "
+                           f"(0 = no limit); got {raw!r}.")
+    return value
+
+
+def get_rate_limit() -> int:
+    """MEMAI_RATE_LIMIT: requests per minute per client (0 = no limit). Default 600."""
+    return _rate("MEMAI_RATE_LIMIT", DEFAULT_RATE_LIMIT)
+
+
+def get_context_rate_limit() -> int:
+    """MEMAI_CONTEXT_RATE_LIMIT: /context requests per minute per client (0 = no limit).
+    Default 60."""
+    return _rate("MEMAI_CONTEXT_RATE_LIMIT", DEFAULT_CONTEXT_RATE_LIMIT)
