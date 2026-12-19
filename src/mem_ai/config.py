@@ -30,7 +30,8 @@ DEFAULT_DB_POOL_SIZE = 10
 
 
 def get_database_url() -> str:
-    """PostgreSQL connection URL, e.g. postgresql://user:pass@host:5432/memai.
+    """PostgreSQL connection URL memai runs with (the runtime role), e.g.
+    postgresql://memai_app:pass@host:5432/memai.
 
     Read from MEMAI_DATABASE_URL or the file named by MEMAI_DATABASE_URL_FILE,
     since it usually contains a password.
@@ -38,11 +39,29 @@ def get_database_url() -> str:
     url = (_read_secret("MEMAI_DATABASE_URL") or "").strip()
     if not url:
         raise RuntimeError(
-            "MEMAI_DATABASE_URL is not set, e.g. postgresql://memai:memai@127.0.0.1:5432/memai"
+            "MEMAI_DATABASE_URL is not set, e.g. "
+            "postgresql://memai_app:memai_app@127.0.0.1:5432/memai"
         )
+    return _check_url("MEMAI_DATABASE_URL", url)
+
+
+def get_migration_database_url() -> str:
+    """URL `memai db upgrade` connects with: the role owning memai's tables.
+    MEMAI_MIGRATION_DATABASE_URL (or _FILE); unset: MEMAI_DATABASE_URL (one role)."""
+    url = (_read_secret("MEMAI_MIGRATION_DATABASE_URL") or "").strip()
+    return _check_url("MEMAI_MIGRATION_DATABASE_URL", url) if url else get_database_url()
+
+
+def _check_url(name: str, url: str) -> str:
     if not url.startswith(("postgresql://", "postgres://")):
-        raise RuntimeError("MEMAI_DATABASE_URL must start with postgresql://")
+        raise RuntimeError(f"{name} must start with postgresql://")
     return url
+
+
+def db_prepared_statements() -> bool:
+    """MEMAI_DB_PREPARED_STATEMENTS: false for connection poolers that can't keep
+    prepared statements (PgBouncer before 1.21, or with max_prepared_statements = 0)."""
+    return _bool("MEMAI_DB_PREPARED_STATEMENTS", True)
 
 
 def get_db_pool_size() -> int:
@@ -226,12 +245,18 @@ def token_strict_mode() -> bool:
     Default (stateless): tokens are checked cryptographically only, so a revoked
     key or disabled client keeps working until its current tokens expire.
     """
-    raw = os.getenv("MEMAI_TOKEN_STRICT", "").strip().lower()
-    if raw in ("", "0", "false", "no", "off"):
+    return _bool("MEMAI_TOKEN_STRICT", False)
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("0", "false", "no", "off"):
         return False
     if raw in ("1", "true", "yes", "on"):
         return True
-    raise RuntimeError(f"MEMAI_TOKEN_STRICT must be true or false; got {raw!r}.")
+    raise RuntimeError(f"{name} must be true or false; got {raw!r}.")
 
 
 def _read_secret(name: str) -> str | None:

@@ -7,9 +7,10 @@ and MEMAI_DB_POOL_SIZE. Makes no Bedrock or Anthropic calls (nothing is billed).
     uv run python scripts/loadtest.py --endpoint context --concurrency 60 --threads 40
 
 By default it starts a throwaway PostgreSQL in Docker (like the tests) and removes it
-afterwards. With --database-url it uses that database instead (a normal role owning
-a database with pgvector), adding a client named loadtest-<random> with --memories
-memories, and deleting it at the end.
+afterwards. With --database-url it uses that database instead (memai's runtime role;
+--migration-database-url: the owner, if another role), adding a client named
+loadtest-<random> with --memories memories, and deleting it at the end. Point
+--database-url at a connection pooler such as PgBouncer to measure through it.
 
 The server runs in a child process (real uvicorn, real HTTP, real thread pool and
 database pool); this process sends the requests. Run it on a machine like the one
@@ -123,7 +124,8 @@ def serve(args: argparse.Namespace) -> None:
 
 
 def start_database():
-    """A throwaway PostgreSQL with pgvector and a normal role owning the database."""
+    """A throwaway PostgreSQL with pgvector, set up like production: `memai` owns the
+    database, `memai_app` is the runtime role. Returns the container and both URLs."""
     import psycopg
 
     os.environ.setdefault("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
@@ -132,13 +134,15 @@ def start_database():
     container = PostgresContainer(POSTGRES_IMAGE, driver=None).start()
     url = container.get_connection_url()
     with psycopg.connect(url, autocommit=True) as conn:
-        conn.execute("CREATE ROLE memai LOGIN PASSWORD 'memai' NOSUPERUSER NOBYPASSRLS")
+        for role in ("memai", "memai_app"):
+            conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{role}' NOSUPERUSER NOBYPASSRLS")
         conn.execute("CREATE DATABASE memai OWNER memai")
     admin = url.rsplit("/", 1)[0] + "/memai"
     with psycopg.connect(admin, autocommit=True) as conn:
         conn.execute("CREATE EXTENSION vector")
-    user_url = admin.replace(url.split("//", 1)[1].split("@", 1)[0], "memai:memai", 1)
-    return container, user_url
+    credentials = url.split("//", 1)[1].split("@", 1)[0]
+    return (container, admin.replace(credentials, "memai_app:memai_app", 1),
+            admin.replace(credentials, "memai:memai", 1))
 
 
 def seed(client_id: str, count: int) -> str:
@@ -256,13 +260,17 @@ def main() -> int:
     parser.add_argument("--endpoint", choices=ENDPOINTS, default="search")
     parser.add_argument("--concurrency", type=int, default=50, help="requests in flight")
     parser.add_argument("--seconds", type=float, default=20)
-    parser.add_argument("--threads", type=int, default=40, help="MEMAI_SERVER_THREADS")
+    parser.add_argument("--threads", type=int, default=100, help="MEMAI_SERVER_THREADS")
     parser.add_argument("--pool-size", type=int, default=10, help="MEMAI_DB_POOL_SIZE")
     parser.add_argument("--memories", type=int, default=300)
     parser.add_argument("--embed-latency", type=float, default=0.15, help="seconds")
     parser.add_argument("--rerank-latency", type=float, default=0.35, help="seconds")
     parser.add_argument("--llm-latency", type=float, default=1.5, help="seconds")
     parser.add_argument("--database-url", help="default: a throwaway PostgreSQL in Docker")
+    parser.add_argument("--migration-database-url",
+                        help="with --database-url: the owner role, if not the same")
+    parser.add_argument("--prepared-statements", choices=["true", "false"], default="true",
+                        help="MEMAI_DB_PREPARED_STATEMENTS")
     parser.add_argument("--port", type=int, default=8383)
     parser.add_argument("--serve", type=int, help=argparse.SUPPRESS)  # child process
     args = parser.parse_args()
@@ -272,16 +280,18 @@ def main() -> int:
 
     container = None
     if args.database_url:
-        url = args.database_url
+        url, owner_url = args.database_url, args.migration_database_url or args.database_url
     else:
         print("Starting a throwaway PostgreSQL in Docker...")
-        container, url = start_database()
+        container, url, owner_url = start_database()
     from mem_ai.auth.signing_keys import generate_private_key_pem
 
     # memai loads .env without overriding set variables: blank its settings (empty = unset).
     env = {k: ("" if k.startswith("MEMAI_") else v) for k, v in os.environ.items()}
     env.update({
-        "MEMAI_DATABASE_URL": url, "MEMAI_ENV": "development",
+        "MEMAI_DATABASE_URL": url, "MEMAI_MIGRATION_DATABASE_URL": owner_url,
+        "MEMAI_DB_PREPARED_STATEMENTS": args.prepared_statements,
+        "MEMAI_ENV": "development",
         "MEMAI_SIGNING_KEY": generate_private_key_pem(),
         "MEMAI_RATE_LIMIT": "0", "MEMAI_CONTEXT_RATE_LIMIT": "0",
         "MEMAI_SERVER_THREADS": str(args.threads), "MEMAI_DB_POOL_SIZE": str(args.pool_size),

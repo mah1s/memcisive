@@ -8,14 +8,14 @@ mem-ai serves as memory for AI agents.
 cp .env.example .env
 cp docker-compose.yml.example docker-compose.yml      # local copy (git-ignored)
 docker compose up -d                                  # PostgreSQL (with pgvector) for local development
-uv run memai db upgrade                               # create / update the database tables
+uv run memai db upgrade                               # create / update the tables (as the owner role)
 uv run memai signing-key generate > signing-key.pem   # token-signing key (git-ignored)
 uv run memai create-client my-agent                   # prints the agent's API key once
 uv run memai                                          # start the API server
 uv run memai worker                                   # in a second terminal: embed new memories
 ```
 
-The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated and the signing key is valid. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser (see [Database roles](#database-roles)) or to start without a Bedrock API key. With no active client yet it starts with a warning; clients created later work without a restart.
+The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated and the signing key is valid. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser or as the owner of memai's tables (see [Database roles](#database-roles)), or to start without a Bedrock API key. With no active client yet it starts with a warning; clients created later work without a restart.
 
 To run everything in Docker instead, see [Docker](#docker).
 
@@ -51,7 +51,9 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 
 | Variable | Description |
 |---|---|
-| `MEMAI_DATABASE_URL` / `MEMAI_DATABASE_URL_FILE` | **Required.** PostgreSQL URL, e.g. `postgresql://memai:memai@127.0.0.1:5432/memai`, or a path to a file containing it. |
+| `MEMAI_DATABASE_URL` / `MEMAI_DATABASE_URL_FILE` | **Required.** PostgreSQL URL of the runtime role, which memai connects as, e.g. `postgresql://memai_app:memai_app@127.0.0.1:5432/memai`, or a path to a file containing it. See [Database roles](#database-roles). |
+| `MEMAI_MIGRATION_DATABASE_URL` / `..._FILE` | URL of the role owning memai's tables, used only by `memai db upgrade`. Unset: `MEMAI_DATABASE_URL` (one role for both, development only). |
+| `MEMAI_DB_PREPARED_STATEMENTS` | `false` behind a connection pooler that can't keep prepared statements (PgBouncer before 1.21, or `max_prepared_statements = 0`). Default `true`. See [PgBouncer](#pgbouncer). |
 | `MEMAI_DB_POOL_SIZE` | Maximum database connections per memai process, 1–100. Default `10`. |
 | `MEMAI_ENV` | `development` (default) or `production`. API docs (`/docs`, `/redoc`, `/openapi.json`) are served only in `development`; set `production` on deployed servers to hide them. |
 | `MEMAI_SIGNING_KEY` / `MEMAI_SIGNING_KEY_FILE` | **Required.** RSA private key (PEM) that signs access tokens: the PEM itself, or a path to it. Set one, not both. |
@@ -402,6 +404,7 @@ If p95 is well above the fake latencies, requests are waiting for threads: raise
 | `memai reembed --failed` | Queue `failed` memories again, with fresh attempts (e.g. after a Bedrock problem). |
 | `memai reembed --other-model` | Queue memories embedded with a model other than `MEMAI_EMBEDDING_MODEL`, after changing it. They are `pending` until re-embedded, because search only compares vectors of the same model. |
 | `memai usage` | Bedrock and LLM requests and tokens per client and operation (`embed`, `search`, `rerank`, `condense`), this month (UTC). Options: `--client ID`, `--since YYYY-MM-DD`, `--until YYYY-MM-DD`, `--daily`. |
+| `memai prune-usage` | Delete usage records older than `--keep-days` (default 400, at least 62), so the table doesn't grow forever. `--dry-run` only counts. See [Retention](#retention). |
 
 `reembed` also takes `--client ID`. Usage is counted for every Bedrock call that succeeded, including calls for memories that later failed, since Bedrock bills those too. A deleted client's usage is deleted with it.
 
@@ -463,7 +466,7 @@ docker compose run --rm api create-client my-agent    # first time only: prints 
 | `prometheus` | Prometheus | Only with the `monitoring` profile: `docker compose --profile app --profile monitoring up -d`. UI at `http://127.0.0.1:9090` (no login, this machine only). Scrapes every `api` and `worker` container, also scaled ones, every 15 s; keeps 15 days in the `prometheus-data` volume. The [alert rules](docker/prometheus/alerts.yml) show under Alerts; add an Alertmanager to be notified. |
 
 - The four key files are git-ignored and mounted as Docker secrets (`/run/secrets/…`, passed as `*_FILE` settings); they never enter the image. Use two different Bedrock keys for the API server and the worker (see [Embeddings](#embeddings)). To keep the LLM's processing in the US, uncomment `MEMAI_LLM_INFERENCE_GEO: us` in the `api` service.
-- The services run with `MEMAI_ENV=production`: API docs are hidden, and memai refuses a superuser database role.
+- The services run with `MEMAI_ENV=production`: API docs are hidden, and memai refuses a superuser or the tables' owner as its database role. `migrate` connects as the owner `memai`; `api`, `worker` and `docker compose run --rm api …` commands as the runtime role `memai_app` (see [Database roles](#database-roles)).
 - Any memai command runs in the same setup with `docker compose run --rm api <command>`, e.g. `list-clients`, `usage` or `db status`.
 - After code changes, rebuild with `docker compose --profile app up -d --build`. `docker compose --profile app down` stops everything; add `-v` to also delete the database.
 
@@ -473,36 +476,99 @@ memai uses PostgreSQL with the pgvector extension. Schema changes are versioned 
 
 | Command | Effect |
 |---|---|
-| `memai db upgrade` | Apply pending migrations. Safe to run repeatedly; run it on deploy, before starting servers. |
+| `memai db upgrade` | Apply pending migrations as the owner role (`MEMAI_MIGRATION_DATABASE_URL`), then give the runtime role access to every table. Safe to run repeatedly; run it on deploy, before starting servers. |
 | `memai db status` | Show the database's current and latest schema revision, the role memai connects as, and the embedding queue (see [Embeddings](#embeddings)). |
 
 To add a migration (developers): `uv run alembic revision -m "describe the change"`, then write the SQL in the new file under `src/mem_ai/migrations/versions/`.
 
 ### Database roles
 
-memai must connect as a **normal role**: not a superuser, and without `BYPASSRLS`. The database itself keeps clients' memories apart with row-level security, and Postgres skips row-level security for those roles.
+memai uses two database roles, neither a superuser nor allowed to bypass row-level security (Postgres skips row-level security, which keeps clients' memories apart, for those):
 
-| `MEMAI_ENV` | Connected as a superuser or `BYPASSRLS` role |
+| Role | Setting | Used by | May |
+|---|---|---|---|
+| Owner (`memai`) | `MEMAI_MIGRATION_DATABASE_URL` | `memai db upgrade` only | Own the database and memai's tables; change the schema. |
+| Runtime (`memai_app`) | `MEMAI_DATABASE_URL` | The API server, workers and every other command | Read and write rows of memai's tables, nothing else: it can't alter tables, drop them or turn off row-level security, so a bug or a stolen database password can't lift the isolation. |
+
+`memai db upgrade` grants the runtime role its access after migrating, every time, so new tables are covered. memai checks the role it runs as:
+
+| `MEMAI_ENV` | Connected as a superuser, a `BYPASSRLS` role or the owner of memai's tables |
 |---|---|
-| `development` | memai starts, and logs a warning. |
+| `development` | memai starts, and logs a warning. Setting only `MEMAI_DATABASE_URL` (one role for both) is fine here. |
 | anything else (`production`, `staging`, …) | memai refuses to start. |
 
-**Local (Docker Compose).** The `postgres` superuser is for administration only. On first start with an empty volume, [docker/postgres-init/01-memai-role.sh](docker/postgres-init/01-memai-role.sh) creates the normal role `memai`, the `memai` database owned by it, and the pgvector extension. Init scripts run only on an empty volume; to recreate the database from scratch (**deletes all local data**):
+**Local (Docker Compose).** The `postgres` superuser is for administration only. On first start with an empty volume, [docker/postgres-init/01-memai-role.sh](docker/postgres-init/01-memai-role.sh) creates the roles `memai` (owner) and `memai_app` (runtime), the `memai` database owned by `memai`, and the pgvector extension. Init scripts run only on an empty volume; to recreate the database from scratch (**deletes all local data**; also needed once for a volume created before the runtime role existed):
 
 ```sh
 docker compose down -v && docker compose up -d && uv run memai db upgrade
 ```
 
-**Production.** Run once as a superuser (or your provider's admin role), with your own password:
+**Production.** Run once as a superuser (or your provider's admin role), with your own passwords:
 
 ```sql
 CREATE ROLE memai LOGIN PASSWORD '…' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+CREATE ROLE memai_app LOGIN PASSWORD '…' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
 CREATE DATABASE memai OWNER memai;
 \connect memai
 CREATE EXTENSION IF NOT EXISTS vector;   -- pgvector can only be created by a superuser
 ```
 
-memai and `memai db upgrade` then connect as `memai`. Owning the database is all migrations need.
+Then set `MEMAI_MIGRATION_DATABASE_URL` (as `memai`) where you run `memai db upgrade`, and `MEMAI_DATABASE_URL` (as `memai_app`) everywhere. Only the deploy step needs the owner's password.
+
+### PgBouncer
+
+memai works behind PgBouncer in **transaction** pooling mode: everything it sets on a connection (which client a transaction acts for, search settings) lasts only for the transaction. Optional; useful with many API servers sharing one database.
+
+- **Prepared statements.** PgBouncer 1.21 and later keeps them across pooled connections if `max_prepared_statements` is above 0 (the default since 1.24). With an older PgBouncer, or another pooler that can't, set `MEMAI_DB_PREPARED_STATEMENTS=false`; otherwise requests fail with `prepared statement "_pg3_0" already exists`. Tested with PgBouncer 1.26 both ways.
+- **Workers connect to Postgres directly** (or through a session-mode pool): they `LISTEN` for new memories, which transaction pooling doesn't carry. Through PgBouncer they would still work, but notice new memories only every 30 seconds. They need few connections.
+- **Migrations connect directly**: point `MEMAI_MIGRATION_DATABASE_URL` at Postgres, not PgBouncer.
+- Size PgBouncer's `default_pool_size` for the database, and `MEMAI_DB_POOL_SIZE` per process as before (see [Capacity](#capacity)).
+
+### Backups
+
+A backup holds every client's memories: store it encrypted, with access as restricted as the database's.
+
+**Logical backups** (pg_dump) are simple and enough for a small deployment; you lose what was written since the last one. Run pg_dump **as the superuser**: it refuses to dump tables whose rows row-level security would hide from other roles. With Docker Compose, e.g. nightly from cron:
+
+```sh
+docker compose exec -T postgres pg_dump -U postgres -Fc memai > backups/memai-$(date -u +%F).dump
+docker compose exec -T postgres pg_dumpall -U postgres --roles-only > backups/roles.sql  # role passwords: keep as secret
+```
+
+**Point-in-time recovery** loses at most a few seconds: use your provider's managed backups, or for a self-run Postgres, continuous WAL archiving with a tool such as pgBackRest or WAL-G. Recommended once memai holds data you can't lose.
+
+**Restoring** onto an empty server: create the roles, database and extension as in [Database roles](#database-roles) (Docker Compose does it on an empty volume), restore, then run `memai db upgrade` to check the schema and the runtime role's access:
+
+```sh
+docker compose down -v && docker compose up -d postgres     # empty volume: roles, database, pgvector
+docker compose exec -T postgres pg_restore -U postgres -d memai --exit-on-error < backups/memai-2026-12-19.dump
+docker compose --profile app up -d                         # migrate runs db upgrade first
+```
+
+Clients, keys, limits and usage come back with the memories; signing keys and Bedrock and Anthropic keys aren't in the database, so keep them in your secrets manager.
+
+**Restore drill.** A backup you haven't restored is a hope. [scripts/restore-drill.sh](scripts/restore-drill.sh) backs up the running compose database, restores it into a scratch database on the same server and compares them: row counts of every table, schema version, forced row-level security and policies, the runtime role's access, table owners. Then it drops the scratch database. Run it after setting up backups and regularly after that, and now and then restore onto a separate server as above.
+
+```sh
+scripts/restore-drill.sh                     # docker compose options can follow, e.g. -p NAME -f FILE
+# 1. Backing up memai (pg_dump as postgres, custom format)...
+# 2. Restoring into memai_restore_drill...
+# 3. Comparing...
+#    ok    rows in memories                   3
+#    ...
+# Restore drill passed. memai_restore_drill is dropped now.
+```
+
+### Retention
+
+What grows, and what to do about it:
+
+| Table | Grows with | Kept |
+|---|---|---|
+| `memories`, `memory_chunks` | Memories added | Until deleted by the client, or with the client (`memai delete-client`). |
+| `client_usage` | One row per client, day, operation and model | Until `memai prune-usage` removes days older than `--keep-days` (default 400 days, at least 62 so the current and previous month stay, for quotas and billing). Run it monthly, e.g. from cron. |
+| `embedding_jobs` | Memories waiting to be embedded | Deleted when embedded. A failed memory keeps its job, with the error, so `memai reembed --failed` can retry it; deleting the memory removes it. |
+| `deleted_clients` | One row per deleted client | Forever, by design: a deleted client's id must never be reused. |
 
 ## Tests
 
@@ -510,6 +576,6 @@ memai and `memai db upgrade` then connect as `memai`. Owning the database is all
 uv run pytest
 ```
 
-Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. As in production, tests connect as a normal role. Tests never call Bedrock: they use a mock HTTP transport and a fake embedder, so no AWS account is needed.
+Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. Tests never call Bedrock: they use a mock HTTP transport and a fake embedder, so no AWS account is needed.
 
-To use an existing database instead, set `MEMAI_TEST_DATABASE_URL` to a normal role that owns the database (the tests refuse a superuser). Optionally set `MEMAI_TEST_ADMIN_DATABASE_URL` to a superuser on the same database; tests that need one are skipped without it. **All tables are emptied during the run**, so never point these at real data.
+Tests connect as a separate runtime role and migrate as the owner role, as in production. To use an existing database instead, set `MEMAI_TEST_DATABASE_URL` to the runtime role and `MEMAI_TEST_MIGRATION_DATABASE_URL` to a normal role that owns the database (unset: one role does both; the tests refuse a superuser). Optionally set `MEMAI_TEST_ADMIN_DATABASE_URL` to a superuser on the same database; tests that need one are skipped without it. **All tables are emptied during the run**, so never point these at real data.

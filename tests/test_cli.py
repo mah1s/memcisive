@@ -119,10 +119,21 @@ def test_db_status_and_upgrade(capsys):
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert f"current  {db.head_revision()}" in out and "Run:" not in out
-    assert "(superuser: no, bypass RLS: no)" in out and "warning" not in out
+    assert "memai_app (superuser: no, bypass RLS: no, owns the tables: no)" in out
+    assert "warning" not in out
 
     assert run(["db", "upgrade"]) == 0
-    assert "latest schema revision" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "latest schema revision" in out
+    assert "Runtime role 'memai_app' may read and write rows of every table." in out
+
+
+def test_db_status_warns_about_the_owner(capsys, monkeypatch, owner_database_url):
+    monkeypatch.setenv("MEMAI_DATABASE_URL", owner_database_url)
+    assert run(["db", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "owns the tables: yes" in out and "warning:" in out
+    assert "MEMAI_MIGRATION_DATABASE_URL" in out
 
 
 def test_db_status_warns_about_a_superuser(capsys, monkeypatch, admin_database_url):

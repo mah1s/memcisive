@@ -1,13 +1,15 @@
 """Shared test fixtures.
 
 Tests run against a real PostgreSQL (with pgvector), started once per test run
-in Docker via testcontainers. As in production, memai connects as a normal role
-(not a superuser), so row-level security applies.
+in Docker via testcontainers. As in production, migrations run as a normal role
+owning the database, and memai connects as a separate runtime role that may only
+read and write rows; row-level security applies to both.
 
 To use an existing database instead (faster locally, or in CI with a Postgres
-service), set MEMAI_TEST_DATABASE_URL to a normal role that owns the database.
-Optionally set MEMAI_TEST_ADMIN_DATABASE_URL to a superuser on the same
-database; tests that need one are skipped without it.
+service), set MEMAI_TEST_DATABASE_URL to the runtime role and
+MEMAI_TEST_MIGRATION_DATABASE_URL to the normal role owning the database (unset:
+one role does both). Optionally set MEMAI_TEST_ADMIN_DATABASE_URL to a superuser
+on the same database; tests that need one are skipped without it.
 
 Every table is emptied before each test, so tests never see each other's data.
 """
@@ -33,13 +35,16 @@ from mem_ai.auth import get_client_store
 from mem_ai.main import create_app
 
 POSTGRES_IMAGE = "pgvector/pgvector:pg17"
-TEST_APP_ROLE = "memai_app"
-TEST_APP_PASSWORD = "memai_app"
+TEST_OWNER_ROLE = "memai_owner"  # owns the database; runs migrations
+TEST_APP_ROLE = "memai_app"  # runtime role: rows only
 TEST_APP_DB = "memai_test"
 
 # config.py loads .env at import time. Clear memai settings so a developer's
 # real .env (a real database or signing key) never leaks into tests.
 _MEMAI_VARS = (
+    "MEMAI_MIGRATION_DATABASE_URL",
+    "MEMAI_MIGRATION_DATABASE_URL_FILE",
+    "MEMAI_DB_PREPARED_STATEMENTS",
     "MEMAI_SERVER_THREADS",
     "MEMAI_FORWARDED_ALLOW_IPS",
     "MEMAI_RATE_LIMIT",
@@ -97,7 +102,8 @@ def public_pem(key: rsa.RSAPrivateKey) -> str:
 
 @dataclass(frozen=True)
 class DatabaseUrls:
-    url: str  # a normal role (as in production), which memai connects as
+    url: str  # the runtime role (as in production), which memai connects as
+    owner_url: str  # the normal role owning the database, for migrations
     admin_url: str | None  # a superuser on the same database, if available
 
 
@@ -120,7 +126,8 @@ def test_database() -> Iterator[DatabaseUrls]:
     plus, optionally, MEMAI_TEST_ADMIN_DATABASE_URL (a superuser, for tests that need one)."""
     url = os.getenv("MEMAI_TEST_DATABASE_URL")
     if url:
-        yield DatabaseUrls(url, os.getenv("MEMAI_TEST_ADMIN_DATABASE_URL") or None)
+        yield DatabaseUrls(url, os.getenv("MEMAI_TEST_MIGRATION_DATABASE_URL") or url,
+                           os.getenv("MEMAI_TEST_ADMIN_DATABASE_URL") or None)
         return
 
     # testcontainers' cleanup container mounts the Docker socket. Docker Desktop,
@@ -135,24 +142,30 @@ def test_database() -> Iterator[DatabaseUrls]:
         # and the pgvector extension (only a superuser can create it).
         admin_url = replace_url(superuser_url, dbname=TEST_APP_DB)
         with psycopg.connect(superuser_url, autocommit=True) as conn:
-            conn.execute(
-                f"CREATE ROLE {TEST_APP_ROLE} LOGIN PASSWORD '{TEST_APP_PASSWORD}' "
-                "NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
-            )
-            conn.execute(f"CREATE DATABASE {TEST_APP_DB} OWNER {TEST_APP_ROLE}")
+            for role in (TEST_OWNER_ROLE, TEST_APP_ROLE):
+                conn.execute(
+                    f"CREATE ROLE {role} LOGIN PASSWORD '{role}' "
+                    "NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE"
+                )
+            conn.execute(f"CREATE DATABASE {TEST_APP_DB} OWNER {TEST_OWNER_ROLE}")
         with psycopg.connect(admin_url, autocommit=True) as conn:
             conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
-        yield DatabaseUrls(
-            url=replace_url(
-                superuser_url, user=TEST_APP_ROLE, password=TEST_APP_PASSWORD, dbname=TEST_APP_DB
-            ),
-            admin_url=admin_url,
-        )
+
+        def as_role(role: str) -> str:
+            return replace_url(superuser_url, user=role, password=role, dbname=TEST_APP_DB)
+
+        yield DatabaseUrls(url=as_role(TEST_APP_ROLE), owner_url=as_role(TEST_OWNER_ROLE),
+                           admin_url=admin_url)
 
 
 @pytest.fixture(scope="session")
 def database_url(test_database) -> str:
     return test_database.url
+
+
+@pytest.fixture(scope="session")
+def owner_database_url(test_database) -> str:
+    return test_database.owner_url
 
 
 @pytest.fixture
@@ -164,36 +177,43 @@ def admin_database_url(test_database) -> str:
 
 
 @pytest.fixture(scope="session")
-def migrated_database(database_url) -> str:
-    with psycopg.connect(database_url) as conn:
-        name, superuser, bypass_rls = conn.execute(
-            "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
-        ).fetchone()
-    if superuser or bypass_rls:
-        pytest.fail(
-            f"The test database role {name!r} skips row-level security (superuser or "
-            "BYPASSRLS). MEMAI_TEST_DATABASE_URL must use a normal role.",
-            pytrace=False,
-        )
+def migrated_database(database_url, owner_database_url) -> str:
+    """The runtime role's URL, after migrating as the owner (which grants it access)."""
+    for url in {database_url, owner_database_url}:
+        with psycopg.connect(url) as conn:
+            name, superuser, bypass_rls = conn.execute(
+                "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles "
+                "WHERE rolname = current_user"
+            ).fetchone()
+        if superuser or bypass_rls:
+            pytest.fail(
+                f"The test database role {name!r} skips row-level security (superuser or "
+                "BYPASSRLS). The test database URLs must use normal roles.",
+                pytrace=False,
+            )
 
-    previous = os.environ.get("MEMAI_DATABASE_URL")
-    os.environ["MEMAI_DATABASE_URL"] = database_url
+    settings = {"MEMAI_DATABASE_URL": database_url,
+                "MEMAI_MIGRATION_DATABASE_URL": owner_database_url}
+    previous = {name: os.environ.get(name) for name in settings}
+    os.environ.update(settings)
     try:
         db.upgrade()
     finally:
         db.close_pools()
-        if previous is None:
-            os.environ.pop("MEMAI_DATABASE_URL", None)
-        else:
-            os.environ["MEMAI_DATABASE_URL"] = previous
+        for name, value in previous.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     return database_url
 
 
 @pytest.fixture
-def empty_database(migrated_database, admin_database_url, monkeypatch):
-    """A brand-new, never-migrated database on the same server, owned by memai's role."""
+def empty_database(migrated_database, owner_database_url, admin_database_url, monkeypatch):
+    """A brand-new, never-migrated database on the same server, owned by memai's owner role;
+    MEMAI_DATABASE_URL and MEMAI_MIGRATION_DATABASE_URL point at it."""
     name = "memai_empty"
-    with psycopg.connect(migrated_database) as conn:
+    with psycopg.connect(owner_database_url) as conn:
         role = conn.execute("SELECT current_user").fetchone()[0]
     with psycopg.connect(admin_database_url, autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
@@ -203,6 +223,7 @@ def empty_database(migrated_database, admin_database_url, monkeypatch):
         conn.execute("CREATE EXTENSION vector")
     url = replace_url(migrated_database, dbname=name)
     monkeypatch.setenv("MEMAI_DATABASE_URL", url)
+    monkeypatch.setenv("MEMAI_MIGRATION_DATABASE_URL", replace_url(owner_database_url, dbname=name))
     yield url
     db.close_pools()
     with psycopg.connect(admin_database_url, autocommit=True) as conn:
@@ -236,13 +257,14 @@ def other_key() -> rsa.RSAPrivateKey:
 
 
 @pytest.fixture(autouse=True)
-def isolated_env(monkeypatch, signing_key, migrated_database):
+def isolated_env(monkeypatch, signing_key, migrated_database, owner_database_url):
     for name in _MEMAI_VARS:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("MEMAI_DATABASE_URL", migrated_database)
+    monkeypatch.setenv("MEMAI_MIGRATION_DATABASE_URL", owner_database_url)
     monkeypatch.setenv("MEMAI_ENV", "development")
     monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key))
-    truncate_all(migrated_database)
+    truncate_all(owner_database_url)
     logs.reset_throttle()  # a warning throttled in one test must not hide it in the next
     reset_breakers()  # nor an open breaker skip calls in the next
     limits.reset()  # nor one test's requests count against the next one's rate limit

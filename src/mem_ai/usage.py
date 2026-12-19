@@ -92,3 +92,40 @@ def usage_report(
             )
             rows += [UsageRow(*row) for row in result]
     return rows
+
+
+# ---- retention ------------------------------------------------------------------
+
+DEFAULT_KEEP_DAYS = 400  # 13 months: a year back, plus the month in progress
+MIN_KEEP_DAYS = 62  # always the current and the previous month (quotas, billing)
+
+
+@dataclass(frozen=True)
+class Pruned:
+    cutoff: date  # rows of days before this were (or would be) deleted
+    rows: int
+
+
+def prune_usage(keep_days: int = DEFAULT_KEEP_DAYS, dry_run: bool = False,
+                pool: ConnectionPool | None = None) -> Pruned:
+    """Delete usage rows of days more than `keep_days` before today (UTC), per client
+    (row-level security). With dry_run, only count them."""
+    if keep_days < MIN_KEEP_DAYS:
+        raise ValueError(f"--keep-days must be at least {MIN_KEEP_DAYS}, so the current and "
+                         f"previous month are kept; got {keep_days}.")
+    pool = pool or get_pool()
+    with pool.connection() as conn:
+        cutoff = conn.execute("SELECT (now() AT TIME ZONE 'utc')::date - %s",
+                              (keep_days,)).fetchone()[0]
+        client_ids = [row[0] for row in conn.execute("SELECT id FROM clients ORDER BY id")]
+    rows = 0
+    for cid in client_ids:
+        with pool.connection() as conn:  # one transaction per client
+            conn.execute("SELECT set_config('memai.client_id', %s, true)", (cid,))
+            if dry_run:
+                query = "SELECT count(*) FROM client_usage WHERE client_id = %s AND day < %s"
+            else:
+                query = ("WITH gone AS (DELETE FROM client_usage WHERE client_id = %s "
+                         "AND day < %s RETURNING 1) SELECT count(*) FROM gone")
+            rows += conn.execute(query, (cid, cutoff)).fetchone()[0]
+    return Pruned(cutoff, rows)

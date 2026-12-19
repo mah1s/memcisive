@@ -249,6 +249,7 @@ def test_metadata_containment_filter(conn):
 
 def test_upgrade_from_0001_keeps_clients(empty_database, store):
     command.upgrade(db._alembic_config(), "0001")
+    db.grant_runtime_access()  # as `db upgrade` does after migrating
     # A client created by the 0001-era code (today's create() needs later tables).
     with psycopg.connect(empty_database) as conn:
         conn.execute("INSERT INTO clients (id, scopes) VALUES ('existing', '{memory:read}')")

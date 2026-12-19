@@ -13,12 +13,14 @@
     memai signing-key generate    print a new token-signing private key (PEM)
     memai signing-key info        show the configured signing keys' ids
 
-    memai db upgrade              apply database migrations
+    memai db upgrade              apply database migrations (as the owner role), then
+                                  give the runtime role access to the tables
     memai db status               show the schema revision, role and embedding queue
 
     memai worker                  embed new memories with Bedrock (runs until stopped)
     memai reembed --failed        queue failed memories again (or --other-model)
     memai usage                   Bedrock and LLM usage per client (--client, --since, --daily)
+    memai prune-usage             delete usage older than --keep-days (default 400; --dry-run)
     memai bedrock check           embed one sentence to test the Bedrock settings
                                   (--rerank: rank two sentences instead; --all: both)
     memai llm check               ask the LLM one question to test the Anthropic API settings
@@ -45,7 +47,7 @@ from mem_ai.auth import get_client_store
 from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
 from mem_ai.config import get_embedding_model, get_worker_concurrency
 from mem_ai.memories.jobs import JobAdmin
-from mem_ai.usage import usage_report
+from mem_ai.usage import DEFAULT_KEEP_DAYS, MIN_KEEP_DAYS, prune_usage, usage_report
 from mem_ai import llm, rerank
 from mem_ai.bedrock import BedrockError
 from mem_ai.embeddings import EmbeddingError, check, get_embedder
@@ -135,6 +137,12 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="last day, UTC (default: today)")
     usage.add_argument("--daily", action="store_true", help="one line per day")
 
+    prune = sub.add_parser("prune-usage", help="delete old usage records")
+    prune.add_argument("--keep-days", type=int, default=DEFAULT_KEEP_DAYS, metavar="N",
+                       help=f"keep the last N days, UTC (default {DEFAULT_KEEP_DAYS}, "
+                       f"at least {MIN_KEEP_DAYS})")
+    prune.add_argument("--dry-run", action="store_true", help="only count what would go")
+
     bedrock = sub.add_parser("bedrock", help="check the Amazon Bedrock connection")
     bedrock_sub = bedrock.add_subparsers(dest="bedrock_command", required=True)
     bedrock_check = bedrock_sub.add_parser(
@@ -174,8 +182,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _db_command(command: str) -> None:
     if command == "upgrade":
-        db.upgrade()
+        runtime = db.upgrade()
         print(f"Database is at the latest schema revision ({db.head_revision()}).")
+        if runtime:
+            print(f"Runtime role {runtime!r} may read and write rows of every table.")
     elif command == "status":
         current, head = db.current_revision(), db.head_revision()
         role = db.current_role()
@@ -183,7 +193,8 @@ def _db_command(command: str) -> None:
         print(f"latest   {head}")
         print(
             f"role     {role.name} (superuser: {_yes_no(role.superuser)}, "
-            f"bypass RLS: {_yes_no(role.bypass_rls)})"
+            f"bypass RLS: {_yes_no(role.bypass_rls)}, owns the tables: "
+            f"{_yes_no(role.owns_tables)})"
         )
         if current != head:
             print("Run: memai db upgrade")
@@ -619,6 +630,12 @@ def run(argv: list[str] | None = None) -> int:
                 return 0
             case "usage":
                 _print_usage(args.client, args.since, args.until, args.daily)
+                return 0
+            case "prune-usage":
+                pruned = prune_usage(args.keep_days, args.dry_run)
+                verb = "Would delete" if args.dry_run else "Deleted"
+                print(f"{verb} {pruned.rows} usage record(s) of days before {pruned.cutoff} "
+                      f"(UTC), keeping the last {args.keep_days} days.")
                 return 0
         store = get_client_store()
         match args.command:
