@@ -22,13 +22,18 @@
 # Then create the first client once:  docker compose run --rm api create-client my-agent
 # The API is at http://127.0.0.1:8282. Stop `uv run memai` first: they share the port.
 #
-# The credentials below are for local development only. In production, use a
-# managed secret for the passwords and pass the URL via MEMAI_DATABASE_URL(_FILE).
+# The credentials below are for local development only. For production, use
+# docker-compose.prod.yml.example (secrets, TLS with nginx): docs/deployment.md.
 
 # Settings shared by every memai service (same image, same database).
 x-memai: &memai
   build: .
   image: memai:local
+  # Hardened as in production: nothing in the image is written at run time.
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
   environment: &memai-env
     MEMAI_DATABASE_URL: postgresql://memai_app:memai_app@postgres:5432/memai
     MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
@@ -119,6 +124,14 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      # Its metrics listener answers while the worker process runs.
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9464/metrics')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
     stop_grace_period: 60s  # SIGTERM lets the memories in hand finish
 

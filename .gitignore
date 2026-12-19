@@ -17,6 +17,11 @@ wheels/
 *.pem
 bedrock-api-key*
 anthropic-api-key*
+secrets/
+
+# Production deployment state (docs/deployment.md)
+acme/
+backups/
 
 # Old SQLite auth database (no longer used; safe to delete)
 auth.db
@@ -25,6 +30,7 @@ auth.db-shm
 
 # Local docker files
 docker-compose.yml
+docker-compose.prod.yml
 
 # Local design notes
 design-local.md

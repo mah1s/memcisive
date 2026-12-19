@@ -11,7 +11,23 @@
 #                      nothing else; `memai db upgrade` grants it that.
 # pgvector is not a "trusted" extension, so only a superuser can create it: that
 # is done here, once, for the memai database.
+#
+# Passwords come from MEMAI_DB_PASSWORD / MEMAI_DB_APP_PASSWORD, or from files named
+# by MEMAI_DB_PASSWORD_FILE / MEMAI_DB_APP_PASSWORD_FILE (Docker secrets).
 set -euo pipefail
+
+from_file() {  # from_file NAME: NAME, or the contents of the file named by NAME_FILE
+    local name="$1" file_name="${1}_FILE"
+    if [[ -n "${!name:-}" && -n "${!file_name:-}" ]]; then
+        echo "Set $name or $file_name, not both." >&2
+        exit 1
+    fi
+    if [[ -n "${!file_name:-}" ]]; then
+        printf -v "$name" '%s' "$(< "${!file_name}")"
+    fi
+}
+from_file MEMAI_DB_PASSWORD
+from_file MEMAI_DB_APP_PASSWORD
 
 : "${MEMAI_DB_NAME:?}" "${MEMAI_DB_USER:?}" "${MEMAI_DB_PASSWORD:?}"
 : "${MEMAI_DB_APP_USER:?}" "${MEMAI_DB_APP_PASSWORD:?}"

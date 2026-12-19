@@ -17,7 +17,7 @@ uv run memai worker                                   # in a second terminal: em
 
 The server listens on `http://127.0.0.1:8282`. It refuses to start unless the database is reachable and fully migrated and the signing key is valid. Outside `MEMAI_ENV=development` it also refuses to connect as a database superuser or as the owner of memai's tables (see [Database roles](#database-roles)), or to start without a Bedrock API key. With no active client yet it starts with a warning; clients created later work without a restart.
 
-To run everything in Docker instead, see [Docker](#docker).
+To run everything in Docker instead, see [Docker](#docker). To deploy to production (one VM, Docker Compose, nginx with TLS), see the **[deployment guide](docs/deployment.md)**.
 
 The worker needs a Bedrock API key in `MEMAI_BEDROCK_API_KEY` (see [Running memai](#running-memai)). Check it with `uv run memai bedrock check`.
 
@@ -468,6 +468,8 @@ docker compose run --rm api create-client my-agent    # first time only: prints 
 - The four key files are git-ignored and mounted as Docker secrets (`/run/secrets/…`, passed as `*_FILE` settings); they never enter the image. Use two different Bedrock keys for the API server and the worker (see [Embeddings](#embeddings)). To keep the LLM's processing in the US, uncomment `MEMAI_LLM_INFERENCE_GEO: us` in the `api` service.
 - The services run with `MEMAI_ENV=production`: API docs are hidden, and memai refuses a superuser or the tables' owner as its database role. `migrate` connects as the owner `memai`; `api`, `worker` and `docker compose run --rm api …` commands as the runtime role `memai_app` (see [Database roles](#database-roles)).
 - Any memai command runs in the same setup with `docker compose run --rm api <command>`, e.g. `list-clients`, `usage` or `db status`.
+- The memai containers run hardened, as in production: read-only root filesystem (only `/tmp` is writable), no Linux capabilities, user 10001. The image is built in two stages and holds memai and its dependencies only, on a base image pinned by digest.
+- This setup is for development: fixed passwords, Postgres published on `127.0.0.1`. For production use [docker-compose.prod.yml.example](docker-compose.prod.yml.example) (secrets for every password, nginx with TLS, no published database) as described in [docs/deployment.md](docs/deployment.md).
 - After code changes, rebuild with `docker compose --profile app up -d --build`. `docker compose --profile app down` stops everything; add `-v` to also delete the database.
 
 ## Database
@@ -528,7 +530,7 @@ memai works behind PgBouncer in **transaction** pooling mode: everything it sets
 
 A backup holds every client's memories: store it encrypted, with access as restricted as the database's.
 
-**Logical backups** (pg_dump) are simple and enough for a small deployment; you lose what was written since the last one. Run pg_dump **as the superuser**: it refuses to dump tables whose rows row-level security would hide from other roles. With Docker Compose, e.g. nightly from cron:
+**Logical backups** (pg_dump) are simple and enough for a small deployment; you lose what was written since the last one. Run pg_dump **as the superuser**: it refuses to dump tables whose rows row-level security would hide from other roles. With Docker Compose, e.g. nightly from cron (a complete crontab, with an off-site copy and the restore drill, is in [docs/deployment.md](docs/deployment.md#routine-jobs)):
 
 ```sh
 docker compose exec -T postgres pg_dump -U postgres -Fc memai > backups/memai-$(date -u +%F).dump
