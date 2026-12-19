@@ -4,6 +4,7 @@ Values already set in the real environment take precedence over .env,
 so systemd/Docker settings win over a local file.
 """
 
+import ipaddress
 import os
 import re
 from pathlib import Path
@@ -334,3 +335,43 @@ def get_context_rate_limit() -> int:
     """MEMAI_CONTEXT_RATE_LIMIT: /context requests per minute per client (0 = no limit).
     Default 60."""
     return _rate("MEMAI_CONTEXT_RATE_LIMIT", DEFAULT_CONTEXT_RATE_LIMIT)
+
+
+# ---- API server ---------------------------------------------------------------
+
+DEFAULT_SERVER_THREADS = 100
+DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1"
+
+
+def get_server_threads() -> int:
+    """MEMAI_SERVER_THREADS: requests one `memai serve` process handles at the same time
+    (its thread pool; each request holds a thread, /context for the LLM call too)."""
+    raw = os.getenv("MEMAI_SERVER_THREADS", "").strip()
+    if not raw:
+        return DEFAULT_SERVER_THREADS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= 1000:
+        raise RuntimeError(f"MEMAI_SERVER_THREADS must be a whole number between 1 and 1000; "
+                           f"got {raw!r}.")
+    return value
+
+
+def get_forwarded_allow_ips() -> str:
+    """MEMAI_FORWARDED_ALLOW_IPS: proxies whose X-Forwarded-For / -Proto headers are
+    trusted, as comma-separated addresses or networks, or * for any. Default: this machine."""
+    raw = os.getenv("MEMAI_FORWARDED_ALLOW_IPS", "").strip() or DEFAULT_FORWARDED_ALLOW_IPS
+    if raw == "*":
+        return raw
+    entries = [entry.strip() for entry in raw.split(",")]
+    for entry in entries:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise RuntimeError(
+                "MEMAI_FORWARDED_ALLOW_IPS must be comma-separated IP addresses or networks "
+                f"(e.g. 172.16.0.0/12), or *; got {entry!r}."
+            ) from None
+    return ",".join(entries)

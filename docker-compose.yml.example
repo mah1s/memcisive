@@ -93,6 +93,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    stop_grace_period: 30s  # SIGTERM lets requests in progress finish (up to 20 s)
 
   worker:
     # `memai worker`: embeds new memories. Runs separately from the API server;

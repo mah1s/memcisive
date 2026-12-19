@@ -24,7 +24,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
 from pydantic import BaseModel
 
-from mem_ai import db, logs, metrics
+from mem_ai import db, logs, metrics, server
 from mem_ai.auth import (
     get_client_store,
     get_keyring,
@@ -36,7 +36,9 @@ from mem_ai.config import (
     docs_enabled,
     get_context_rate_limit,
     get_rate_limit,
+    get_forwarded_allow_ips,
     get_rerank_model,
+    get_server_threads,
     get_token_ttl,
     token_strict_mode,
 )
@@ -86,7 +88,9 @@ def ready() -> ReadyResponse:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    server.set_thread_limit()
     yield
+    # After uvicorn's graceful shutdown: requests in progress have finished.
     close_query_embedders()
     close_process_rerankers()
     close_process_llms()
@@ -104,7 +108,8 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
-    app.add_middleware(RequestLogMiddleware)  # request ids and access lines
+    app.add_middleware(server.BodySizeLimitMiddleware)  # 413 before parsing
+    app.add_middleware(RequestLogMiddleware)  # outermost: request ids and access lines
 
     # Protected endpoints: every route added here requires a valid access token.
     protected = APIRouter(dependencies=[Depends(require_client), Depends(enforce_rate_limit)],
@@ -132,6 +137,8 @@ def check_startup() -> None:
     token_strict_mode()
     get_rate_limit()  # rate-limit settings are valid
     get_context_rate_limit()
+    get_server_threads()  # server settings are valid
+    get_forwarded_allow_ips()
     db.check_schema()  # reachable and fully migrated
     db.check_role()  # row-level security applies to the role memai connects as
     check_query_embedding()  # Bedrock settings for embedding search queries
@@ -150,5 +157,4 @@ def serve(host: str = "127.0.0.1", port: int = 8282) -> None:
     logs.configure()  # first, so startup problems are logged in the configured format
     check_startup()
     metrics.start("serve")  # if MEMAI_METRICS_PORT is set
-    # log_config=None: uvicorn's loggers go to ours; its access log is replaced by mem_ai.access.
-    uvicorn.run(app, host=host, port=port, log_config=None, access_log=False)
+    uvicorn.Server(server.server_config(app, host, port)).run()

@@ -189,11 +189,13 @@ class RequestLogMiddleware:
         route = route_template(scope)
         metrics.observe_request(scope["method"], route, status, seconds)
         client_id = (scope.get("state") or {}).get("client_id")
+        client_ip = (scope.get("client") or (None,))[0]  # the caller's, behind a trusted proxy
         level = logging.DEBUG if scope["path"] in QUIET_PATHS else logging.INFO
         access_logger.log(
             level, "%s %s %d %.1f ms", scope["method"], route, status, seconds * 1000,
             extra={"method": scope["method"], "route": route, "status": status,
-                   "duration_ms": round(seconds * 1000, 1), "client_id": client_id},
+                   "duration_ms": round(seconds * 1000, 1), "client_id": client_id,
+                   "client_ip": client_ip},
         )
 
 

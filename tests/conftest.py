@@ -40,6 +40,8 @@ TEST_APP_DB = "memai_test"
 # config.py loads .env at import time. Clear memai settings so a developer's
 # real .env (a real database or signing key) never leaks into tests.
 _MEMAI_VARS = (
+    "MEMAI_SERVER_THREADS",
+    "MEMAI_FORWARDED_ALLOW_IPS",
     "MEMAI_RATE_LIMIT",
     "MEMAI_CONTEXT_RATE_LIMIT",
     "MEMAI_METRICS_PORT",

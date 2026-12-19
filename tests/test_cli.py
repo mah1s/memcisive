@@ -84,10 +84,11 @@ def test_delete_client_needs_confirmation_and_removes_everything(capsys):
 
 def test_serve_starts_without_clients(monkeypatch, caplog):
     started = []
-    monkeypatch.setattr("mem_ai.main.uvicorn.run", lambda app, **kw: started.append(kw))
+    monkeypatch.setattr("mem_ai.main.uvicorn.Server.run",
+                        lambda self: started.append((self.config.host, self.config.port)))
     with caplog.at_level("WARNING", logger="mem_ai.main"):
         assert run([]) == 0
-    assert started == [{"host": "127.0.0.1", "port": 8282, "log_config": None, "access_log": False}]
+    assert started == [("127.0.0.1", 8282)]
     assert "No active clients yet" in caplog.text
 
 

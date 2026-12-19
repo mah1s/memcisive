@@ -66,6 +66,8 @@ The worker retries temporary Bedrock problems (throttling, outages) for about 40
 | `MEMAI_ANTHROPIC_API_KEY` / `MEMAI_ANTHROPIC_API_KEY_FILE` | **Required by `memai serve` outside development**, to condense memories with the LLM (workers don't need it). Anthropic API key (platform.claude.com > API keys), or a path to a file containing it. Memory text sent for condensing is processed by Anthropic, outside AWS. In development, without it, memories aren't condensed. Check it with `memai llm check`. |
 | `MEMAI_LLM_MODEL` | LLM for condensing (Anthropic API model id). Default `claude-haiku-5-5`. |
 | `MEMAI_LLM_INFERENCE_GEO` | Where Anthropic may process condensing requests. Unset (default): anywhere. `us`: in the US only, at a higher price. |
+| `MEMAI_SERVER_THREADS` | Requests one `memai serve` process handles at the same time, 1–1000. Default `100`. See [Capacity](#capacity). |
+| `MEMAI_FORWARDED_ALLOW_IPS` | Reverse proxies whose `X-Forwarded-For` / `X-Forwarded-Proto` headers are trusted: comma-separated addresses or networks (e.g. `172.16.0.0/12`), or `*`. Default `127.0.0.1,::1`. |
 | `MEMAI_RATE_LIMIT` | API requests per minute per client, on each API server, 0–1000000; `0` turns it off. Default `600`. See [Limits](#limits). |
 | `MEMAI_CONTEXT_RATE_LIMIT` | `/v1/memories/context` requests per minute per client (each calls the LLM), on top of `MEMAI_RATE_LIMIT`; `0` turns it off. Default `60`. |
 | `MEMAI_WORKER_CONCURRENCY` | Memories one worker embeds at the same time, 1–32. Default `4`. |
@@ -240,6 +242,7 @@ Every error response has the same shape:
 | 405 | `method_not_allowed` | Wrong HTTP method |
 | 409 | `idempotency_conflict` | `Idempotency-Key` already used for a different memory |
 | 422 | `invalid_request` | Malformed JSON, invalid body, query parameter or header. `details` lists each problem's location and message. |
+| 413 | `payload_too_large` | Request body over 2 MiB. `details.max_bytes` gives the limit. |
 | 429 | `rate_limited` | Too many requests from this client per minute. `details` has `limit`, `window` and `bucket` (`requests` or `context`); `Retry-After` says when to try again. See [Limits](#limits). |
 | 429 | `quota_exceeded` | A quota of this client is used up. `details` has `quota`, `limit` and `used`; for monthly quotas `Retry-After` runs until the next month. |
 | 500 | `server_error` | Unexpected server error (details are logged, not returned) |
@@ -288,11 +291,11 @@ Changes apply on every API server within 60 seconds, without a restart. If the d
 `memai serve` and `memai worker` log to stderr, as JSON lines in production (`MEMAI_LOG_FORMAT`):
 
 ```json
-{"time": "2026-12-19T14:08:24.082+00:00", "level": "INFO", "logger": "mem_ai.access", "message": "GET /v1/memories 200 7.0 ms", "request_id": "live-1", "method": "GET", "route": "/v1/memories", "status": 200, "duration_ms": 7.0, "client_id": "alice"}
+{"time": "2026-12-19T14:08:24.082+00:00", "level": "INFO", "logger": "mem_ai.access", "message": "GET /v1/memories 200 7.0 ms", "request_id": "live-1", "method": "GET", "route": "/v1/memories", "status": 200, "duration_ms": 7.0, "client_id": "alice", "client_ip": "203.0.113.7"}
 ```
 
 - **Request ids.** Every response has an `X-Request-ID` header. Send your own (1–128 characters: letters, digits, `.` `_` `:` `-`) to follow a request through your logs and memai's; otherwise memai makes one. Every line logged while handling the request carries it as `request_id`.
-- **One access line per request** (`mem_ai.access`): method, route as a template (`/v1/memories/{memory_id}`, never the id or query string), status, duration and calling client. `/health` and `/ready` are logged only at `DEBUG`.
+- **One access line per request** (`mem_ai.access`): method, route as a template (`/v1/memories/{memory_id}`, never the id or query string), status, duration, calling client and its address (`client_ip`; behind a reverse proxy, the address the proxy reports, if the proxy is listed in `MEMAI_FORWARDED_ALLOW_IPS`). `/health` and `/ready` are logged only at `DEBUG`.
 - **Never logged:** request and response bodies, search queries, memory text, condensed contexts, keys and tokens.
 - A failure that repeats on every request (e.g. an expired Bedrock key) is logged once a minute, with a count of the repeats left out.
 
@@ -336,6 +339,48 @@ Requests never fail because an outside service does; they get a fallback instead
 | The LLM (Anthropic API) | `/context` returns the best memories themselves: `condensed: false`. |
 
 Each API server has a **circuit breaker** per service. After 5 failures in a row (timeouts, connection errors, throttling, server errors, or a refused key; not a rejected query), it stops calling that service for 30 seconds, so requests get the fallback at once instead of each waiting for a timeout (up to 15 s for the LLM). Then one request tries again: if it succeeds, calls resume. Breakers are per process: each API server finds out for itself. Opening, skipping and closing are logged (skips once a minute) and measured (`memai_breaker_state`). The worker has no breaker: it pauses when Bedrock refuses its key and retries each memory with backoff.
+
+## Capacity
+
+One `memai serve` process handles up to `MEMAI_SERVER_THREADS` requests at the same time (default 100); more wait for a free thread. Each request holds its thread until it's answered, including while it waits for Bedrock or the LLM, so slow outside calls, not CPU, decide how many requests per second a process can serve:
+
+- `/v1/memories/context` takes about 2 s (search plus one LLM call): at most about threads ÷ 2 per second, ~45/s with 100 threads.
+- Search takes about 0.5 s with reranking: ~180/s.
+- Requests that only use the database (list, get, add, delete) are limited by CPU instead: about 500–700/s per process.
+
+Database connections are taken only for each query, never during a Bedrock or LLM call, so `MEMAI_DB_POOL_SIZE` (default 10) can stay well below the thread count; in the load test, 4 connections served `/context` at full speed. For more throughput, run more API servers. Mind the outside services' own limits too: Bedrock and Anthropic quotas, and the per-client [rate limits](#limits).
+
+Request bodies over 2 MiB are refused with `413` before they are read (the largest valid memory is well below that, even fully JSON-escaped).
+
+**Behind a reverse proxy** (nginx), list its address in `MEMAI_FORWARDED_ALLOW_IPS`, so access lines show the caller's address instead of the proxy's; headers from other addresses are ignored.
+
+**Stopping.** On `SIGTERM`, `memai serve` stops accepting connections and lets requests in progress finish, for up to 20 seconds (longer than `/context`'s 15-second limit). Give it that long before killing it: the compose example sets `stop_grace_period: 30s`.
+
+### Load test
+
+`scripts/loadtest.py` measures one API server under load, with Bedrock and the LLM replaced by fakes that take set times, so nothing is billed. It starts a throwaway PostgreSQL in Docker (or uses `--database-url`), adds a client with memories, runs the server in a separate process and sends requests at a fixed concurrency:
+
+```sh
+uv run python scripts/loadtest.py --endpoint context --concurrency 100 --threads 100
+# context: concurrency 100, 16.9 s, threads 100, pool 10; fake latencies: embed 0.15 s, rerank 0.35 s, LLM 1.5 s
+#   requests   800  (47.4/s succeeded)
+#   statuses   200: 800
+#   latency ms p50 2056  p95 2337  p99 2392  max 2401  mean 2092
+#   peaks      in progress 100, db connections in use 10/10, waiting for a connection 96
+```
+
+Options: `--endpoint search|context|list|add`, `--concurrency`, `--seconds`, `--threads`, `--pool-size`, and `--embed-latency`, `--rerank-latency`, `--llm-latency` in seconds (take real figures from `memai_outside_call_duration_seconds`). Run it on hardware like your servers'. Measured on a 10-core laptop:
+
+| Endpoint | Threads | Requests/s | p95 |
+|---|---|---|---|
+| `context` | 40 | 18 | 4.2 s (waiting for threads) |
+| `context` | 100 | 47 | 2.3 s |
+| `context` | 200 | 83 | 2.7 s |
+| `search` | 100 | 181 | 0.6 s |
+| `list` | 40 or 100 | ~700 | 85 ms |
+| `add` | 100 | 525 | 103 ms |
+
+If p95 is well above the fake latencies, requests are waiting for threads: raise `MEMAI_SERVER_THREADS` or add servers. "Waiting for a connection" counts momentary waits; it matters only if latency rises with it or requests get `503`.
 
 ## Embeddings
 
