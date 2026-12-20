@@ -1,11 +1,11 @@
-from mem_ai import db
-from mem_ai.auth import get_client_store
-from mem_ai.cli import run
-from mem_ai.memories.store import get_memory_store
+from memcisive import db
+from memcisive.auth import get_client_store
+from memcisive.cli import run
+from memcisive.memories.store import get_memory_store
 
 
 def _printed_key(out: str) -> str:
-    return next(w for w in out.split() if w.startswith("memai_") and not w.endswith("..."))
+    return next(w for w in out.split() if w.startswith("memcisive_") and not w.endswith("..."))
 
 
 def test_create_client_prints_working_key(capsys):
@@ -84,33 +84,33 @@ def test_delete_client_needs_confirmation_and_removes_everything(capsys):
 
 def test_serve_starts_without_clients(monkeypatch, caplog):
     started = []
-    monkeypatch.setattr("mem_ai.main.uvicorn.Server.run",
+    monkeypatch.setattr("memcisive.main.uvicorn.Server.run",
                         lambda self: started.append((self.config.host, self.config.port)))
-    with caplog.at_level("WARNING", logger="mem_ai.main"):
+    with caplog.at_level("WARNING", logger="memcisive.main"):
         assert run([]) == 0
     assert started == [("127.0.0.1", 8282)]
     assert "No active clients yet" in caplog.text
 
 
 def test_signing_key_generate_prints_usable_pem(capsys, monkeypatch):
-    from mem_ai.auth.signing_keys import get_keyring
+    from memcisive.auth.signing_keys import get_keyring
 
     assert run(["signing-key", "generate"]) == 0
     captured = capsys.readouterr()
     assert captured.out.startswith("-----BEGIN PRIVATE KEY-----")
-    assert "MEMAI_SIGNING_KEY" in captured.err  # guidance on stderr, PEM alone on stdout
+    assert "MEMCISIVE_SIGNING_KEY" in captured.err  # guidance on stderr, PEM alone on stdout
 
-    monkeypatch.setenv("MEMAI_SIGNING_KEY", captured.out)
+    monkeypatch.setenv("MEMCISIVE_SIGNING_KEY", captured.out)
     assert get_keyring().active.public_key.key_size == 3072
 
 
 def test_signing_key_info(capsys, monkeypatch):
-    from mem_ai.auth.signing_keys import get_keyring
+    from memcisive.auth.signing_keys import get_keyring
 
     assert run(["signing-key", "info"]) == 0
     assert capsys.readouterr().out.split() == ["active", get_keyring().active.kid]
 
-    monkeypatch.delenv("MEMAI_SIGNING_KEY")
+    monkeypatch.delenv("MEMCISIVE_SIGNING_KEY")
     assert run(["signing-key", "info"]) == 1
     assert "No signing key" in capsys.readouterr().err
 
@@ -119,37 +119,37 @@ def test_db_status_and_upgrade(capsys):
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert f"current  {db.head_revision()}" in out and "Run:" not in out
-    assert "memai_app (superuser: no, bypass RLS: no, owns the tables: no)" in out
+    assert "memcisive_app (superuser: no, bypass RLS: no, owns the tables: no)" in out
     assert "warning" not in out
 
     assert run(["db", "upgrade"]) == 0
     out = capsys.readouterr().out
     assert "latest schema revision" in out
-    assert "Runtime role 'memai_app' may read and write rows of every table." in out
+    assert "Runtime role 'memcisive_app' may read and write rows of every table." in out
 
 
 def test_db_status_warns_about_the_owner(capsys, monkeypatch, owner_database_url):
-    monkeypatch.setenv("MEMAI_DATABASE_URL", owner_database_url)
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", owner_database_url)
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert "owns the tables: yes" in out and "warning:" in out
-    assert "MEMAI_MIGRATION_DATABASE_URL" in out
+    assert "MEMCISIVE_MIGRATION_DATABASE_URL" in out
 
 
 def test_db_status_warns_about_a_superuser(capsys, monkeypatch, admin_database_url):
-    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", admin_database_url)
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert "superuser: yes" in out and "warning:" in out
 
 
 def test_unreachable_database_is_a_clear_error(capsys, monkeypatch):
-    monkeypatch.setenv("MEMAI_DATABASE_URL", "postgresql://memai:memai@127.0.0.1:1/memai")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", "postgresql://memcisive:memcisive@127.0.0.1:1/memcisive")
     monkeypatch.setattr(db, "POOL_TIMEOUT_SECONDS", 1)
     assert run(["list-clients"]) == 1
     assert "cannot reach the database" in capsys.readouterr().err
 
 
 def test_signing_key_commands_need_no_database(capsys, monkeypatch):
-    monkeypatch.delenv("MEMAI_DATABASE_URL")
+    monkeypatch.delenv("MEMCISIVE_DATABASE_URL")
     assert run(["signing-key", "info"]) == 0

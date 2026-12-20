@@ -1,4 +1,4 @@
-"""Circuit breakers (mem_ai.breaker) and the /context deadline."""
+"""Circuit breakers (memcisive.breaker) and the /context deadline."""
 
 import logging
 import time
@@ -15,20 +15,20 @@ from fakes import (
     rejected,
     transient,
 )
-from mem_ai import breaker as breaker_module
-from mem_ai import db, llm
-from mem_ai.breaker import FAILURE_THRESHOLD, OPEN_SECONDS, CircuitBreaker, breaker_for
-from mem_ai.llm import LLMError
-from mem_ai.memories.context import MIN_LLM_SECONDS, Condenser, get_condenser
-from mem_ai.memories.query import (
+from memcisive import breaker as breaker_module
+from memcisive import db, llm
+from memcisive.breaker import FAILURE_THRESHOLD, OPEN_SECONDS, CircuitBreaker, breaker_for
+from memcisive.llm import LLMError
+from memcisive.memories.context import MIN_LLM_SECONDS, Condenser, get_condenser
+from memcisive.memories.query import (
     QueryEmbedder,
     QueryReranker,
     get_query_embedder,
     get_query_reranker,
 )
-from mem_ai.memories.routes import CONTEXT_DEADLINE_SECONDS
-from mem_ai.rerank import RerankError
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.memories.routes import CONTEXT_DEADLINE_SECONDS
+from memcisive.rerank import RerankError
+from memcisive.worker import Worker, get_embedding_jobs
 from prometheus_client import REGISTRY
 from test_context import hit
 from test_llm import client as anthropic_client
@@ -114,21 +114,21 @@ def test_an_inconclusive_probe_lets_the_next_request_probe(clock):
 
 def test_state_and_skips_are_measured(clock):
     b = CircuitBreaker("metric-svc")
-    assert metric("memai_breaker_state", service="metric-svc") == 0
+    assert metric("memcisive_breaker_state", service="metric-svc") == 0
     fail(b, FAILURE_THRESHOLD)
-    assert metric("memai_breaker_state", service="metric-svc") == 1
-    before = metric("memai_outside_calls_skipped_total", service="metric-svc")
+    assert metric("memcisive_breaker_state", service="metric-svc") == 1
+    before = metric("memcisive_outside_calls_skipped_total", service="metric-svc")
     b.allow()
     b.allow()
-    assert metric("memai_outside_calls_skipped_total", service="metric-svc") == before + 2
+    assert metric("memcisive_outside_calls_skipped_total", service="metric-svc") == before + 2
     clock[0] += OPEN_SECONDS
     b.state
-    assert metric("memai_breaker_state", service="metric-svc") == 2
+    assert metric("memcisive_breaker_state", service="metric-svc") == 2
 
 
 def test_opening_is_logged_once_and_skips_once_a_minute(clock, caplog):
     b = CircuitBreaker("log-svc")
-    with caplog.at_level(logging.INFO, logger="mem_ai.breaker"):
+    with caplog.at_level(logging.INFO, logger="memcisive.breaker"):
         fail(b, FAILURE_THRESHOLD)
         for _ in range(20):
             b.allow()
@@ -228,11 +228,11 @@ def test_failing_llm_is_skipped_once_the_breaker_opens(api, token, clock):
     for _ in range(FAILURE_THRESHOLD):
         assert context(api, token)["condensed"] is False
     calls = len(api.llm.calls)
-    before = metric("memai_contexts_total", outcome="uncondensed", reason="breaker_open")
+    before = metric("memcisive_contexts_total", outcome="uncondensed", reason="breaker_open")
     body = context(api, token)
     assert body["condensed"] is False and body["context"] == "- She drinks green tea."
     assert len(api.llm.calls) == calls
-    assert metric("memai_contexts_total", outcome="uncondensed",
+    assert metric("memcisive_contexts_total", outcome="uncondensed",
                   reason="breaker_open") == before + 1
     clock[0] += OPEN_SECONDS
     assert context(api, token)["condensed"] is True
@@ -274,7 +274,7 @@ def test_no_time_left_means_no_llm_call(caplog):
 
 
 def test_without_a_deadline_the_clients_own_timeout_applies(monkeypatch):
-    monkeypatch.setattr("mem_ai.memories.context.record_usage_for", lambda *a: None)
+    monkeypatch.setattr("memcisive.memories.context.record_usage_for", lambda *a: None)
     llm_ = FakeLLM()
     Condenser(llm_, None).condense("alice", "tea?", [hit("She drinks tea.")], 100)
     assert llm_.calls[0]["timeout"] is None

@@ -1,5 +1,5 @@
 [project]
-name = "mem-ai"
+name = "memcisive"
 version = "0.1.0"
 description = "Memory for AI agents"
 readme = "README.md"
@@ -17,7 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-memai = "mem_ai.cli:main"
+memcisive = "memcisive.cli:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14.0"]

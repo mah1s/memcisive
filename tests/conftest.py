@@ -2,13 +2,13 @@
 
 Tests run against a real PostgreSQL (with pgvector), started once per test run
 in Docker via testcontainers. As in production, migrations run as a normal role
-owning the database, and memai connects as a separate runtime role that may only
+owning the database, and memcisive connects as a separate runtime role that may only
 read and write rows; row-level security applies to both.
 
 To use an existing database instead (faster locally, or in CI with a Postgres
-service), set MEMAI_TEST_DATABASE_URL to the runtime role and
-MEMAI_TEST_MIGRATION_DATABASE_URL to the normal role owning the database (unset:
-one role does both). Optionally set MEMAI_TEST_ADMIN_DATABASE_URL to a superuser
+service), set MEMCISIVE_TEST_DATABASE_URL to the runtime role and
+MEMCISIVE_TEST_MIGRATION_DATABASE_URL to the normal role owning the database (unset:
+one role does both). Optionally set MEMCISIVE_TEST_ADMIN_DATABASE_URL to a superuser
 on the same database; tests that need one are skipped without it.
 
 Every table is emptied before each test, so tests never see each other's data.
@@ -26,54 +26,54 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from mem_ai import db, limits, logs
-from mem_ai.breaker import reset_breakers
-from mem_ai.llm import close_process_llms
-from mem_ai.memories.query import close_query_embedders
-from mem_ai.rerank import close_process_rerankers
-from mem_ai.auth import get_client_store
-from mem_ai.main import create_app
+from memcisive import db, limits, logs
+from memcisive.breaker import reset_breakers
+from memcisive.llm import close_process_llms
+from memcisive.memories.query import close_query_embedders
+from memcisive.rerank import close_process_rerankers
+from memcisive.auth import get_client_store
+from memcisive.main import create_app
 
 POSTGRES_IMAGE = "pgvector/pgvector:pg17"
-TEST_OWNER_ROLE = "memai_owner"  # owns the database; runs migrations
-TEST_APP_ROLE = "memai_app"  # runtime role: rows only
-TEST_APP_DB = "memai_test"
+TEST_OWNER_ROLE = "memcisive_owner"  # owns the database; runs migrations
+TEST_APP_ROLE = "memcisive_app"  # runtime role: rows only
+TEST_APP_DB = "memcisive_test"
 
-# config.py loads .env at import time. Clear memai settings so a developer's
+# config.py loads .env at import time. Clear memcisive settings so a developer's
 # real .env (a real database or signing key) never leaks into tests.
-_MEMAI_VARS = (
-    "MEMAI_MIGRATION_DATABASE_URL",
-    "MEMAI_MIGRATION_DATABASE_URL_FILE",
-    "MEMAI_DB_PREPARED_STATEMENTS",
-    "MEMAI_SERVER_THREADS",
-    "MEMAI_FORWARDED_ALLOW_IPS",
-    "MEMAI_RATE_LIMIT",
-    "MEMAI_CONTEXT_RATE_LIMIT",
-    "MEMAI_METRICS_PORT",
-    "MEMAI_METRICS_HOST",
-    "MEMAI_LOG_FORMAT",
-    "MEMAI_LOG_LEVEL",
-    "MEMAI_DATABASE_URL",
-    "MEMAI_DATABASE_URL_FILE",
-    "MEMAI_DB_POOL_SIZE",
-    "MEMAI_ENV",
-    "MEMAI_TOKEN_ISSUER",
-    "MEMAI_TOKEN_AUDIENCE",
-    "MEMAI_TOKEN_TTL",
-    "MEMAI_TOKEN_STRICT",
-    "MEMAI_SIGNING_KEY",
-    "MEMAI_SIGNING_KEY_FILE",
-    "MEMAI_PREVIOUS_SIGNING_KEYS",
-    "MEMAI_PREVIOUS_SIGNING_KEYS_FILE",
-    "MEMAI_BEDROCK_API_KEY",
-    "MEMAI_BEDROCK_API_KEY_FILE",
-    "MEMAI_BEDROCK_REGION",
-    "MEMAI_EMBEDDING_MODEL",
-    "MEMAI_ANTHROPIC_API_KEY",
-    "MEMAI_ANTHROPIC_API_KEY_FILE",
-    "MEMAI_LLM_MODEL",
-    "MEMAI_LLM_INFERENCE_GEO",
-    "MEMAI_RERANK_MODEL",
+_MEMCISIVE_VARS = (
+    "MEMCISIVE_MIGRATION_DATABASE_URL",
+    "MEMCISIVE_MIGRATION_DATABASE_URL_FILE",
+    "MEMCISIVE_DB_PREPARED_STATEMENTS",
+    "MEMCISIVE_SERVER_THREADS",
+    "MEMCISIVE_FORWARDED_ALLOW_IPS",
+    "MEMCISIVE_RATE_LIMIT",
+    "MEMCISIVE_CONTEXT_RATE_LIMIT",
+    "MEMCISIVE_METRICS_PORT",
+    "MEMCISIVE_METRICS_HOST",
+    "MEMCISIVE_LOG_FORMAT",
+    "MEMCISIVE_LOG_LEVEL",
+    "MEMCISIVE_DATABASE_URL",
+    "MEMCISIVE_DATABASE_URL_FILE",
+    "MEMCISIVE_DB_POOL_SIZE",
+    "MEMCISIVE_ENV",
+    "MEMCISIVE_TOKEN_ISSUER",
+    "MEMCISIVE_TOKEN_AUDIENCE",
+    "MEMCISIVE_TOKEN_TTL",
+    "MEMCISIVE_TOKEN_STRICT",
+    "MEMCISIVE_SIGNING_KEY",
+    "MEMCISIVE_SIGNING_KEY_FILE",
+    "MEMCISIVE_PREVIOUS_SIGNING_KEYS",
+    "MEMCISIVE_PREVIOUS_SIGNING_KEYS_FILE",
+    "MEMCISIVE_BEDROCK_API_KEY",
+    "MEMCISIVE_BEDROCK_API_KEY_FILE",
+    "MEMCISIVE_BEDROCK_REGION",
+    "MEMCISIVE_EMBEDDING_MODEL",
+    "MEMCISIVE_ANTHROPIC_API_KEY",
+    "MEMCISIVE_ANTHROPIC_API_KEY_FILE",
+    "MEMCISIVE_LLM_MODEL",
+    "MEMCISIVE_LLM_INFERENCE_GEO",
+    "MEMCISIVE_RERANK_MODEL",
 )
 
 
@@ -102,7 +102,7 @@ def public_pem(key: rsa.RSAPrivateKey) -> str:
 
 @dataclass(frozen=True)
 class DatabaseUrls:
-    url: str  # the runtime role (as in production), which memai connects as
+    url: str  # the runtime role (as in production), which memcisive connects as
     owner_url: str  # the normal role owning the database, for migrations
     admin_url: str | None  # a superuser on the same database, if available
 
@@ -122,12 +122,12 @@ def replace_url(url: str, *, user: str | None = None, password: str | None = Non
 
 @pytest.fixture(scope="session")
 def test_database() -> Iterator[DatabaseUrls]:
-    """The test server: Docker by default, or MEMAI_TEST_DATABASE_URL (a normal role)
-    plus, optionally, MEMAI_TEST_ADMIN_DATABASE_URL (a superuser, for tests that need one)."""
-    url = os.getenv("MEMAI_TEST_DATABASE_URL")
+    """The test server: Docker by default, or MEMCISIVE_TEST_DATABASE_URL (a normal role)
+    plus, optionally, MEMCISIVE_TEST_ADMIN_DATABASE_URL (a superuser, for tests that need one)."""
+    url = os.getenv("MEMCISIVE_TEST_DATABASE_URL")
     if url:
-        yield DatabaseUrls(url, os.getenv("MEMAI_TEST_MIGRATION_DATABASE_URL") or url,
-                           os.getenv("MEMAI_TEST_ADMIN_DATABASE_URL") or None)
+        yield DatabaseUrls(url, os.getenv("MEMCISIVE_TEST_MIGRATION_DATABASE_URL") or url,
+                           os.getenv("MEMCISIVE_TEST_ADMIN_DATABASE_URL") or None)
         return
 
     # testcontainers' cleanup container mounts the Docker socket. Docker Desktop,
@@ -172,7 +172,7 @@ def owner_database_url(test_database) -> str:
 def admin_database_url(test_database) -> str:
     """A superuser connection to the test database; skips the test if there is none."""
     if test_database.admin_url is None:
-        pytest.skip("needs MEMAI_TEST_ADMIN_DATABASE_URL (a superuser)")
+        pytest.skip("needs MEMCISIVE_TEST_ADMIN_DATABASE_URL (a superuser)")
     return test_database.admin_url
 
 
@@ -192,8 +192,8 @@ def migrated_database(database_url, owner_database_url) -> str:
                 pytrace=False,
             )
 
-    settings = {"MEMAI_DATABASE_URL": database_url,
-                "MEMAI_MIGRATION_DATABASE_URL": owner_database_url}
+    settings = {"MEMCISIVE_DATABASE_URL": database_url,
+                "MEMCISIVE_MIGRATION_DATABASE_URL": owner_database_url}
     previous = {name: os.environ.get(name) for name in settings}
     os.environ.update(settings)
     try:
@@ -210,20 +210,20 @@ def migrated_database(database_url, owner_database_url) -> str:
 
 @pytest.fixture
 def empty_database(migrated_database, owner_database_url, admin_database_url, monkeypatch):
-    """A brand-new, never-migrated database on the same server, owned by memai's owner role;
-    MEMAI_DATABASE_URL and MEMAI_MIGRATION_DATABASE_URL point at it."""
-    name = "memai_empty"
+    """A brand-new, never-migrated database on the same server, owned by memcisive's owner role;
+    MEMCISIVE_DATABASE_URL and MEMCISIVE_MIGRATION_DATABASE_URL point at it."""
+    name = "memcisive_empty"
     with psycopg.connect(owner_database_url) as conn:
         role = conn.execute("SELECT current_user").fetchone()[0]
     with psycopg.connect(admin_database_url, autocommit=True) as conn:
         conn.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")
         conn.execute(f'CREATE DATABASE {name} OWNER "{role}"')
-    # As at setup: a superuser installs pgvector, which memai's role can't.
+    # As at setup: a superuser installs pgvector, which memcisive's role can't.
     with psycopg.connect(replace_url(admin_database_url, dbname=name), autocommit=True) as conn:
         conn.execute("CREATE EXTENSION vector")
     url = replace_url(migrated_database, dbname=name)
-    monkeypatch.setenv("MEMAI_DATABASE_URL", url)
-    monkeypatch.setenv("MEMAI_MIGRATION_DATABASE_URL", replace_url(owner_database_url, dbname=name))
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", url)
+    monkeypatch.setenv("MEMCISIVE_MIGRATION_DATABASE_URL", replace_url(owner_database_url, dbname=name))
     yield url
     db.close_pools()
     with psycopg.connect(admin_database_url, autocommit=True) as conn:
@@ -258,12 +258,12 @@ def other_key() -> rsa.RSAPrivateKey:
 
 @pytest.fixture(autouse=True)
 def isolated_env(monkeypatch, signing_key, migrated_database, owner_database_url):
-    for name in _MEMAI_VARS:
+    for name in _MEMCISIVE_VARS:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("MEMAI_DATABASE_URL", migrated_database)
-    monkeypatch.setenv("MEMAI_MIGRATION_DATABASE_URL", owner_database_url)
-    monkeypatch.setenv("MEMAI_ENV", "development")
-    monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key))
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", migrated_database)
+    monkeypatch.setenv("MEMCISIVE_MIGRATION_DATABASE_URL", owner_database_url)
+    monkeypatch.setenv("MEMCISIVE_ENV", "development")
+    monkeypatch.setenv("MEMCISIVE_SIGNING_KEY", private_pem(signing_key))
     truncate_all(owner_database_url)
     logs.reset_throttle()  # a warning throttled in one test must not hide it in the next
     reset_breakers()  # nor an open breaker skip calls in the next

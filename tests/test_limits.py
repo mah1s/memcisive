@@ -1,4 +1,4 @@
-"""Per-client rate limits and quotas (mem_ai.limits, `memai set-limits`)."""
+"""Per-client rate limits and quotas (memcisive.limits, `memcisive set-limits`)."""
 
 import logging
 from datetime import UTC, datetime
@@ -9,18 +9,18 @@ from prometheus_client import REGISTRY
 
 from conftest import add_memory, bearer, get_token
 from fakes import ConceptEmbedder, FakeLLM, FakeReranker
-from mem_ai import config, db, limits
-from mem_ai.cli import run
-from mem_ai.limits import ClientLimits, LimitStore, RateLimiter, seconds_until_next_month
-from mem_ai.main import check_startup
-from mem_ai.memories.context import Condenser, get_condenser
-from mem_ai.memories.query import (
+from memcisive import config, db, limits
+from memcisive.cli import run
+from memcisive.limits import ClientLimits, LimitStore, RateLimiter, seconds_until_next_month
+from memcisive.main import check_startup
+from memcisive.memories.context import Condenser, get_condenser
+from memcisive.memories.query import (
     QueryEmbedder,
     QueryReranker,
     get_query_embedder,
     get_query_reranker,
 )
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.worker import Worker, get_embedding_jobs
 
 
 @pytest.fixture(autouse=True)
@@ -65,7 +65,7 @@ def test_defaults():
     assert (config.get_rate_limit(), config.get_context_rate_limit()) == (600, 60)
 
 
-@pytest.mark.parametrize("name", ["MEMAI_RATE_LIMIT", "MEMAI_CONTEXT_RATE_LIMIT"])
+@pytest.mark.parametrize("name", ["MEMCISIVE_RATE_LIMIT", "MEMCISIVE_CONTEXT_RATE_LIMIT"])
 @pytest.mark.parametrize("raw", ["-1", "lots", "1.5"])
 def test_invalid_settings_stop_the_server(monkeypatch, name, raw):
     monkeypatch.setenv(name, raw)
@@ -112,8 +112,8 @@ def test_idle_buckets_are_forgotten(clock):
 
 
 def test_requests_over_the_rate_get_429_with_retry_after(api, tokens, monkeypatch):
-    monkeypatch.setenv("MEMAI_RATE_LIMIT", "3")
-    before = metric("memai_rate_limited_total", bucket="requests")
+    monkeypatch.setenv("MEMCISIVE_RATE_LIMIT", "3")
+    before = metric("memcisive_rate_limited_total", bucket="requests")
     assert [listing(api, tokens["alice"]).status_code for _ in range(3)] == [200] * 3
     r = listing(api, tokens["alice"])
     assert r.status_code == 429
@@ -123,25 +123,25 @@ def test_requests_over_the_rate_get_429_with_retry_after(api, tokens, monkeypatc
         "details": {"limit": 3, "window": "minute", "bucket": "requests"}}
     assert 1 <= int(r.headers["retry-after"]) <= 20 and r.headers["x-request-id"]
     assert listing(api, tokens["bob"]).status_code == 200  # per client
-    assert metric("memai_rate_limited_total", bucket="requests") == before + 1
+    assert metric("memcisive_rate_limited_total", bucket="requests") == before + 1
 
 
 def test_every_data_endpoint_counts(api, tokens, monkeypatch):
-    monkeypatch.setenv("MEMAI_RATE_LIMIT", "2")
+    monkeypatch.setenv("MEMCISIVE_RATE_LIMIT", "2")
     add_memory(api, tokens["alice"], {"content": "tea"})
     api.post("/v1/memories/search", json={"query": "tea"}, headers=bearer(tokens["alice"]))
     assert add_memory(api, tokens["alice"], {"content": "tea"}).status_code == 429
 
 
 def test_health_and_token_requests_are_not_limited(api, store, monkeypatch):
-    monkeypatch.setenv("MEMAI_RATE_LIMIT", "1")
+    monkeypatch.setenv("MEMCISIVE_RATE_LIMIT", "1")
     key = store.create("carol")
     assert all(api.get("/health").status_code == 200 for _ in range(3))
     assert all(get_token(api, key) for _ in range(3))
 
 
 def test_context_has_its_own_lower_rate(api, tokens, monkeypatch):
-    monkeypatch.setenv("MEMAI_CONTEXT_RATE_LIMIT", "2")
+    monkeypatch.setenv("MEMCISIVE_CONTEXT_RATE_LIMIT", "2")
     assert [context(api, tokens["alice"]).status_code for _ in range(2)] == [200, 200]
     r = context(api, tokens["alice"])
     assert r.status_code == 429 and r.json()["details"]["bucket"] == "context"
@@ -149,13 +149,13 @@ def test_context_has_its_own_lower_rate(api, tokens, monkeypatch):
 
 
 def test_zero_means_no_limit(api, tokens, monkeypatch):
-    monkeypatch.setenv("MEMAI_RATE_LIMIT", "0")
+    monkeypatch.setenv("MEMCISIVE_RATE_LIMIT", "0")
     monkeypatch.setattr(config, "DEFAULT_RATE_LIMIT", 1)  # would bite if 0 weren't "off"
     assert all(listing(api, tokens["alice"]).status_code == 200 for _ in range(5))
 
 
 def test_per_client_overrides(api, tokens, monkeypatch):
-    monkeypatch.setenv("MEMAI_RATE_LIMIT", "2")
+    monkeypatch.setenv("MEMCISIVE_RATE_LIMIT", "2")
     LimitStore(db.get_pool()).set("alice", requests_per_minute=0)  # no limit for alice
     LimitStore(db.get_pool()).set("bob", requests_per_minute=1)
     assert all(listing(api, tokens["alice"]).status_code == 200 for _ in range(4))
@@ -177,7 +177,7 @@ def test_unreadable_limits_fall_back_to_defaults(api, tokens, monkeypatch, caplo
         raise psycopg.OperationalError("database gone")
 
     monkeypatch.setattr(LimitStore, "get", broken)
-    monkeypatch.setenv("MEMAI_RATE_LIMIT", "1")
+    monkeypatch.setenv("MEMCISIVE_RATE_LIMIT", "1")
     with caplog.at_level(logging.WARNING):
         assert listing(api, tokens["alice"]).status_code == 200
         assert listing(api, tokens["alice"]).status_code == 429  # the default still applies
@@ -233,13 +233,13 @@ def test_condensing_token_quota(api, tokens):
     add_memory(api, tokens["alice"], {"content": "She drinks green tea."})
     embed_all(api)
     LimitStore(db.get_pool()).set("alice", condense_tokens_per_month=10)
-    before = metric("memai_quota_exceeded_total", quota="condense_tokens_per_month")
+    before = metric("memcisive_quota_exceeded_total", quota="condense_tokens_per_month")
     assert context(api, tokens["alice"]).status_code == 200  # uses more than 10 tokens
     r = context(api, tokens["alice"])
     assert r.status_code == 429 and r.json()["details"]["quota"] == "condense_tokens_per_month"
     assert api.post("/v1/memories/search", json={"query": "tea"},
                     headers=bearer(tokens["alice"])).status_code == 200
-    assert metric("memai_quota_exceeded_total", quota="condense_tokens_per_month") == before + 1
+    assert metric("memcisive_quota_exceeded_total", quota="condense_tokens_per_month") == before + 1
 
 
 def test_condensing_quota_holds_while_usage_is_cached(api, tokens, monkeypatch):
@@ -298,7 +298,7 @@ def test_limits_are_deleted_with_the_client(store):
         assert conn.execute("SELECT count(*) FROM client_limits").fetchone()[0] == 0
 
 
-# ---- memai set-limits ----------------------------------------------------------------------------
+# ---- memcisive set-limits ----------------------------------------------------------------------------
 
 
 def test_set_limits_shows_the_defaults(store, capsys):

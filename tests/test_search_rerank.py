@@ -1,4 +1,4 @@
-"""Reranking search results: POST /v1/memories/search with rerank, QueryReranker, memai eval --rerank."""
+"""Reranking search results: POST /v1/memories/search with rerank, QueryReranker, memcisive eval --rerank."""
 
 import logging
 from datetime import UTC, datetime
@@ -7,19 +7,19 @@ import pytest
 
 from conftest import add_memory, bearer, get_token
 from fakes import ConceptEmbedder, FakeReranker, transient
-from mem_ai import cli, db
-from mem_ai.cli import run
-from mem_ai.evals.search import read_eval_set, run_search_eval, scores
-from mem_ai.memories.query import (
+from memcisive import cli, db
+from memcisive.cli import run
+from memcisive.evals.search import read_eval_set, run_search_eval, scores
+from memcisive.memories.query import (
     QueryEmbedder,
     QueryReranker,
     get_query_embedder,
     get_query_reranker,
 )
-from mem_ai.memories.routes import RERANK_CANDIDATES
-from mem_ai.rerank import RerankError
-from mem_ai.usage import usage_report
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.memories.routes import RERANK_CANDIDATES
+from memcisive.rerank import RerankError
+from memcisive.usage import usage_report
+from memcisive.worker import Worker, get_embedding_jobs
 from test_eval import SMALL_SET, write_set
 
 
@@ -195,7 +195,7 @@ def test_rerank_must_be_a_boolean(api, tokens, value):
 
 
 def test_deleted_client_is_ignored(store, embed_all):
-    from mem_ai.memories.store import get_memory_store
+    from memcisive.memories.store import get_memory_store
 
     store.create("carol")
     memories = get_memory_store()
@@ -207,7 +207,7 @@ def test_deleted_client_is_ignored(store, embed_all):
     assert [h.memory.content for h in reordered] == ["She drinks oolong tea."]
 
 
-# ---- memai eval --rerank -----------------------------------------------------------------
+# ---- memcisive eval --rerank -----------------------------------------------------------------
 
 
 def test_eval_scores_search_and_reranked_orders(migrated_database, tmp_path):
@@ -222,7 +222,7 @@ def test_eval_scores_search_and_reranked_orders(migrated_database, tmp_path):
 
 
 def test_eval_waits_out_throttling(migrated_database, tmp_path, monkeypatch):
-    from mem_ai.evals import search as eval_search
+    from memcisive.evals import search as eval_search
 
     monkeypatch.setattr(eval_search, "RERANK_RETRY_DELAYS", (0.0, 0.0))
     reranker = FakeReranker(transient_rerank_error(), transient_rerank_error())
@@ -233,7 +233,7 @@ def test_eval_waits_out_throttling(migrated_database, tmp_path, monkeypatch):
 
 def test_eval_rerank_error_stops_the_run_and_cleans_up(migrated_database, tmp_path,
                                                        monkeypatch):
-    from mem_ai.evals import search as eval_search
+    from memcisive.evals import search as eval_search
     from test_eval import eval_clients
 
     monkeypatch.setattr(eval_search, "RERANK_RETRY_DELAYS", (0.0,))

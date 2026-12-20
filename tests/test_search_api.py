@@ -6,10 +6,10 @@ import pytest
 
 from conftest import add_memory, bearer, get_token
 from fakes import ConceptEmbedder, transient
-from mem_ai import db
-from mem_ai.embeddings import BedrockEmbedder
-from mem_ai.memories.query import QueryEmbedder, get_query_embedder
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive import db
+from memcisive.embeddings import BedrockEmbedder
+from memcisive.memories.query import QueryEmbedder, get_query_embedder
+from memcisive.worker import Worker, get_embedding_jobs
 
 
 @pytest.fixture
@@ -102,7 +102,7 @@ def test_new_memories_are_found_by_keyword_at_once(api, tokens):
 def test_search_is_recorded_as_usage(api, tokens, embed_all, migrated_database):
     search(api, tokens["alice"], "tea please")
     with psycopg.connect(migrated_database) as conn:
-        conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+        conn.execute("SELECT set_config('memcisive.client_id', 'alice', true)")
         rows = conn.execute("SELECT operation, requests, input_tokens FROM client_usage").fetchall()
     assert rows == [("search", 1, 2)]
 
@@ -199,7 +199,7 @@ def test_keyword_only_search_records_no_usage(client, store, migrated_database):
     token = get_token(client, store.create("alice"))  # no Bedrock key: keyword only
     search(client, token, "tea")
     with psycopg.connect(migrated_database) as conn:
-        conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+        conn.execute("SELECT set_config('memcisive.client_id', 'alice', true)")
         assert conn.execute("SELECT count(*) FROM client_usage").fetchone()[0] == 0
 
 
@@ -210,6 +210,6 @@ def test_concurrent_searches_count_every_call(tokens, embedder, migrated_databas
     with ThreadPoolExecutor(8) as pool:
         list(pool.map(lambda i: query_embedder.embed("alice", "tea please"), range(40)))
     with psycopg.connect(migrated_database) as conn:
-        conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+        conn.execute("SELECT set_config('memcisive.client_id', 'alice', true)")
         rows = conn.execute("SELECT requests, input_tokens FROM client_usage").fetchall()
     assert rows == [(40, 80)]

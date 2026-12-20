@@ -1,6 +1,6 @@
 """Migration 0002: memories and memory_chunks, isolated per client by row-level security.
 
-These tests use SQL directly, connected as memai's normal (non-superuser) role,
+These tests use SQL directly, connected as memcisive's normal (non-superuser) role,
 so row-level security applies exactly as in production.
 """
 
@@ -12,7 +12,7 @@ from alembic import command
 from psycopg import errors
 from psycopg.types.json import Jsonb
 
-from mem_ai import db
+from memcisive import db
 
 
 def sha256(text: str) -> bytes:
@@ -21,7 +21,7 @@ def sha256(text: str) -> bytes:
 
 def as_client(conn: psycopg.Connection, client_id: str) -> None:
     """Act for one client until the end of the current transaction."""
-    conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+    conn.execute("SELECT set_config('memcisive.client_id', %s, true)", (client_id,))
 
 
 def add(conn, client_id: str, content: str = "hello", metadata=None, key=None) -> str:
@@ -84,7 +84,7 @@ def test_without_a_client_nothing_is_visible(conn):
     # The setting was transaction-local: a new transaction acts for nobody.
     assert count(conn, "memories") == 0
     assert count(conn, "memory_chunks") == 0
-    conn.execute("SELECT set_config('memai.client_id', '', false)")
+    conn.execute("SELECT set_config('memcisive.client_id', '', false)")
     assert count(conn, "memories") == 0
 
 
@@ -149,7 +149,7 @@ def test_deleting_a_client_deletes_its_memories(conn, store):
         add(conn, "alice")
     with conn.transaction():
         add(conn, "bob")
-    # The cascade from clients (no RLS) reaches memories regardless of memai.client_id.
+    # The cascade from clients (no RLS) reaches memories regardless of memcisive.client_id.
     conn.execute("DELETE FROM clients WHERE id = 'alice'")
     conn.commit()
     with conn.transaction():

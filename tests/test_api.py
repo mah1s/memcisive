@@ -4,8 +4,8 @@ import pytest
 from conftest import add_memory, bearer, get_token
 from fastapi.testclient import TestClient
 
-from mem_ai.main import create_app
-from mem_ai.memories.models import MAX_CONTENT_LENGTH
+from memcisive.main import create_app
+from memcisive.memories.models import MAX_CONTENT_LENGTH
 
 
 @pytest.fixture
@@ -47,7 +47,7 @@ def test_unknown_path_and_wrong_method(client):
 
 
 def test_bad_api_key_is_invalid_client(client):
-    r = client.post("/v1/auth/token", headers=bearer("memai_wrong"))
+    r = client.post("/v1/auth/token", headers=bearer("memcisive_wrong"))
     assert_error(r, 401, "invalid_client")
     assert r.headers["www-authenticate"] == 'Bearer error="invalid_client"'
 
@@ -72,7 +72,7 @@ def test_missing_scope_is_insufficient_scope(client, store):
 
 def test_unexpected_server_error_hides_internals(store, monkeypatch):
     key = store.create("agent")
-    monkeypatch.delenv("MEMAI_SIGNING_KEY")  # misconfigured server
+    monkeypatch.delenv("MEMCISIVE_SIGNING_KEY")  # misconfigured server
     client = TestClient(create_app(), raise_server_exceptions=False)
     body = assert_error(client.post("/v1/auth/token", headers=bearer(key)), 500, "server_error")
     assert "signing key" not in body["error_description"].lower()

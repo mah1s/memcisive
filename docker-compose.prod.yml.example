@@ -1,24 +1,24 @@
-# memai in production on one VM: PostgreSQL, migrations, API server, worker, nginx
+# memcisive in production on one VM: PostgreSQL, migrations, API server, worker, nginx
 # (TLS) and Prometheus. Step by step in docs/deployment.md. In short:
 #
 #   cp docker-compose.prod.yml.example docker-compose.prod.yml    # git-ignored
 #   scripts/make-secrets.sh                # database passwords, URLs, signing key
 #   # + secrets/bedrock-api-key-api, secrets/bedrock-api-key-worker, secrets/anthropic-api-key
-#   # + a TLS certificate for MEMAI_DOMAIN in /etc/letsencrypt (certbot)
-#   echo MEMAI_DOMAIN=memai.example.com > .env   # read by docker compose itself
+#   # + a TLS certificate for MEMCISIVE_DOMAIN in /etc/letsencrypt (certbot)
+#   echo MEMCISIVE_DOMAIN=memcisive.example.com > .env   # read by docker compose itself
 #   docker compose -f docker-compose.prod.yml up -d --build
 #   docker compose -f docker-compose.prod.yml run --rm api create-client my-agent
 #
 # Only nginx publishes ports (80, 443). Every secret is a file under ./secrets/,
 # mounted as a Docker secret; nothing secret is in this file or the image.
 
-name: memai
+name: memcisive
 
-# Settings shared by memai's services (same image, same database).
-x-memai: &memai
+# Settings shared by memcisive's services (same image, same database).
+x-memcisive: &memcisive
   build: .
-  image: memai:${MEMAI_VERSION:-local}
-  networks: [memai]
+  image: memcisive:${MEMCISIVE_VERSION:-local}
+  networks: [memcisive]
   # Hardening: nothing in the image is written at run time.
   read_only: true
   tmpfs: [/tmp]
@@ -28,35 +28,35 @@ x-memai: &memai
     driver: json-file
     options: {max-size: 50m, max-file: "5"}  # rotate container logs
   restart: unless-stopped
-  environment: &memai-env
-    MEMAI_ENV: production
-    MEMAI_DATABASE_URL_FILE: /run/secrets/database_url  # the runtime role, memai_app
-    MEMAI_BEDROCK_REGION: us-east-1
-    MEMAI_LOG_FORMAT: json
-    # Prometheus metrics, reachable only on the memai network.
-    MEMAI_METRICS_PORT: 9464
-    MEMAI_METRICS_HOST: 0.0.0.0
+  environment: &memcisive-env
+    MEMCISIVE_ENV: production
+    MEMCISIVE_DATABASE_URL_FILE: /run/secrets/database_url  # the runtime role, memcisive_app
+    MEMCISIVE_BEDROCK_REGION: us-east-1
+    MEMCISIVE_LOG_FORMAT: json
+    # Prometheus metrics, reachable only on the memcisive network.
+    MEMCISIVE_METRICS_PORT: 9464
+    MEMCISIVE_METRICS_HOST: 0.0.0.0
 
 services:
   postgres:
     image: pgvector/pgvector:pg17
-    networks: [memai]
+    networks: [memcisive]
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
-      MEMAI_DB_NAME: memai
-      MEMAI_DB_USER: memai              # owner: migrations only
-      MEMAI_DB_PASSWORD_FILE: /run/secrets/memai_db_password
-      MEMAI_DB_APP_USER: memai_app      # runtime role
-      MEMAI_DB_APP_PASSWORD_FILE: /run/secrets/memai_app_db_password
-    secrets: [postgres_password, memai_db_password, memai_app_db_password]
+      MEMCISIVE_DB_NAME: memcisive
+      MEMCISIVE_DB_USER: memcisive              # owner: migrations only
+      MEMCISIVE_DB_PASSWORD_FILE: /run/secrets/memcisive_db_password
+      MEMCISIVE_DB_APP_USER: memcisive_app      # runtime role
+      MEMCISIVE_DB_APP_PASSWORD_FILE: /run/secrets/memcisive_app_db_password
+    secrets: [postgres_password, memcisive_db_password, memcisive_app_db_password]
     volumes:
       - postgres-data:/var/lib/postgresql/data
       - ./docker/postgres-init:/docker-entrypoint-initdb.d:ro
-    # No ports: reachable only from the memai network. Backups: docs/deployment.md.
+    # No ports: reachable only from the memcisive network. Backups: docs/deployment.md.
     shm_size: 256mb
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d memai"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d memcisive"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -65,31 +65,31 @@ services:
     stop_grace_period: 60s
 
   migrate:
-    # `memai db upgrade` as the owner on every `up`, then grants memai_app access.
-    <<: *memai
+    # `memcisive db upgrade` as the owner on every `up`, then grants memcisive_app access.
+    <<: *memcisive
     command: ["db", "upgrade"]
     restart: "no"
     environment:
-      <<: *memai-env
-      MEMAI_MIGRATION_DATABASE_URL_FILE: /run/secrets/migration_database_url
+      <<: *memcisive-env
+      MEMCISIVE_MIGRATION_DATABASE_URL_FILE: /run/secrets/migration_database_url
     secrets: [database_url, migration_database_url]
     depends_on:
       postgres:
         condition: service_healthy
 
   api:
-    <<: *memai
+    <<: *memcisive
     command: ["serve", "--host", "0.0.0.0", "--port", "8282"]
     environment:
-      <<: *memai-env
-      MEMAI_SIGNING_KEY_FILE: /run/secrets/signing_key
+      <<: *memcisive-env
+      MEMCISIVE_SIGNING_KEY_FILE: /run/secrets/signing_key
       # During a signing-key rotation (docs/deployment.md), also:
-      # MEMAI_PREVIOUS_SIGNING_KEYS_FILE: /run/secrets/previous_signing_keys
-      MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_api
-      MEMAI_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
-      # X-Forwarded-For is trusted from nginx only: the memai network below.
-      MEMAI_FORWARDED_ALLOW_IPS: 172.30.10.0/24
-      # MEMAI_LLM_INFERENCE_GEO: us  # the LLM processes memories in the US only (costs more)
+      # MEMCISIVE_PREVIOUS_SIGNING_KEYS_FILE: /run/secrets/previous_signing_keys
+      MEMCISIVE_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_api
+      MEMCISIVE_ANTHROPIC_API_KEY_FILE: /run/secrets/anthropic_api_key
+      # X-Forwarded-For is trusted from nginx only: the memcisive network below.
+      MEMCISIVE_FORWARDED_ALLOW_IPS: 172.30.10.0/24
+      # MEMCISIVE_LLM_INFERENCE_GEO: us  # the LLM processes memories in the US only (costs more)
     secrets: [database_url, signing_key, bedrock_api_key_api, anthropic_api_key]
     # secrets: [database_url, signing_key, previous_signing_keys, bedrock_api_key_api, anthropic_api_key]
     expose: ["8282"]  # to nginx, not to the host
@@ -106,12 +106,12 @@ services:
     stop_grace_period: 30s  # requests in progress finish (up to 20 s)
 
   worker:
-    <<: *memai
+    <<: *memcisive
     command: ["worker"]
     environment:
-      <<: *memai-env
-      MEMAI_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_worker
-      MEMAI_WORKER_CONCURRENCY: 4
+      <<: *memcisive-env
+      MEMCISIVE_BEDROCK_API_KEY_FILE: /run/secrets/bedrock_api_key_worker
+      MEMCISIVE_WORKER_CONCURRENCY: 4
     secrets: [database_url, bedrock_api_key_worker]
     depends_on:
       migrate:
@@ -128,12 +128,12 @@ services:
 
   nginx:
     image: nginx:1.31.11-alpine
-    networks: [memai]
+    networks: [memcisive]
     ports:
       - "80:80"
       - "443:443"
     environment:
-      MEMAI_DOMAIN: ${MEMAI_DOMAIN:?set MEMAI_DOMAIN to the API's host name}
+      MEMCISIVE_DOMAIN: ${MEMCISIVE_DOMAIN:?set MEMCISIVE_DOMAIN to the API's host name}
     volumes:
       - ./docker/nginx/templates:/etc/nginx/templates:ro
       - /etc/letsencrypt:/etc/letsencrypt:ro  # certbot on the VM (docs/deployment.md)
@@ -155,7 +155,7 @@ services:
   prometheus:
     # UI through an SSH tunnel: ssh -L 9090:127.0.0.1:9090 <vm>, then http://127.0.0.1:9090
     image: prom/prometheus:v3.17.0
-    networks: [memai]
+    networks: [memcisive]
     command:
       - --config.file=/etc/prometheus/prometheus.yml
       - --storage.tsdb.path=/prometheus
@@ -171,10 +171,10 @@ services:
     restart: unless-stopped
 
 networks:
-  memai:
+  memcisive:
     ipam:
       config:
-        # Fixed, so MEMAI_FORWARDED_ALLOW_IPS can name it. Change both if it clashes
+        # Fixed, so MEMCISIVE_FORWARDED_ALLOW_IPS can name it. Change both if it clashes
         # with a network on the VM.
         - subnet: 172.30.10.0/24
 
@@ -185,10 +185,10 @@ volumes:
 secrets:  # files created by scripts/make-secrets.sh, plus the three API keys
   postgres_password:
     file: ./secrets/postgres-password
-  memai_db_password:
-    file: ./secrets/memai-db-password
-  memai_app_db_password:
-    file: ./secrets/memai-app-db-password
+  memcisive_db_password:
+    file: ./secrets/memcisive-db-password
+  memcisive_app_db_password:
+    file: ./secrets/memcisive-app-db-password
   database_url:
     file: ./secrets/database-url
   migration_database_url:

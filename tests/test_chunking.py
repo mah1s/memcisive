@@ -2,7 +2,7 @@
 
 import pytest
 
-from mem_ai.memories.chunking import MAX_CHUNK_CHARS, chunk_text
+from memcisive.memories.chunking import MAX_CHUNK_CHARS, chunk_text
 
 
 def sentences(n: int, words: int = 8) -> list[str]:

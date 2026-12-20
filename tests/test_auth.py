@@ -9,9 +9,9 @@ from conftest import add_memory, bearer, get_token
 from fastapi.testclient import TestClient
 from psycopg_pool import ConnectionPool
 
-from mem_ai.auth import ClientStore
-from mem_ai.auth.clients import hash_key
-from mem_ai.main import check_startup, create_app, serve
+from memcisive.auth import ClientStore
+from memcisive.auth.clients import hash_key
+from memcisive.main import check_startup, create_app, serve
 
 # ---- public endpoints ---------------------------------------------------------
 
@@ -28,7 +28,7 @@ def test_docs_served_in_development(client):
 
 
 def test_docs_hidden_in_production(monkeypatch):
-    monkeypatch.setenv("MEMAI_ENV", "production")
+    monkeypatch.setenv("MEMCISIVE_ENV", "production")
     client = TestClient(create_app())
     for path in ("/docs", "/redoc", "/openapi.json"):
         assert client.get(path).status_code == 404
@@ -49,14 +49,14 @@ def test_token_exchange(client, store):
 
     claims = jwt.decode(body["access_token"], options={"verify_signature": False})
     assert claims["sub"] == "agent"
-    assert claims["iss"] == "memai" and claims["aud"] == "memai-api"
+    assert claims["iss"] == "memcisive" and claims["aud"] == "memcisive-api"
     assert claims["exp"] - claims["iat"] == 900
     assert claims["kh"] == hash_key(key)[:16]
     assert key not in body["access_token"]
 
 
 def test_token_ttl_is_configurable(client, store, monkeypatch):
-    monkeypatch.setenv("MEMAI_TOKEN_TTL", "120")
+    monkeypatch.setenv("MEMCISIVE_TOKEN_TTL", "120")
     key = store.create("agent")
     assert client.post("/v1/auth/token", headers=bearer(key)).json()["expires_in"] == 120
 
@@ -64,7 +64,7 @@ def test_token_ttl_is_configurable(client, store, monkeypatch):
 def test_token_endpoint_rejects_bad_keys(client, store):
     store.create("agent")
     assert client.post("/v1/auth/token").status_code == 401
-    assert client.post("/v1/auth/token", headers=bearer("memai_not-a-key")).status_code == 401
+    assert client.post("/v1/auth/token", headers=bearer("memcisive_not-a-key")).status_code == 401
     assert client.post("/v1/auth/token", headers=bearer("not-even-a-key")).status_code == 401
 
 
@@ -148,7 +148,7 @@ def test_stateless_mode_tokens_survive_revocation_until_expiry(client, store):
 
 
 def test_strict_mode_rejects_tokens_of_disabled_clients(client, store, monkeypatch):
-    monkeypatch.setenv("MEMAI_TOKEN_STRICT", "true")
+    monkeypatch.setenv("MEMCISIVE_TOKEN_STRICT", "true")
     token = get_token(client, store.create("agent"))
     assert add_memory(client, token).status_code == 201
     store.set_active("agent", False)
@@ -158,7 +158,7 @@ def test_strict_mode_rejects_tokens_of_disabled_clients(client, store, monkeypat
 
 
 def test_strict_mode_rejects_tokens_of_revoked_keys(client, store, monkeypatch):
-    monkeypatch.setenv("MEMAI_TOKEN_STRICT", "true")
+    monkeypatch.setenv("MEMCISIVE_TOKEN_STRICT", "true")
     old_token = get_token(client, store.create("agent"))
     new_token = get_token(client, store.rotate_key("agent"))
     store.revoke_old_keys("agent")
@@ -169,7 +169,7 @@ def test_strict_mode_rejects_tokens_of_revoked_keys(client, store, monkeypatch):
 def test_changes_from_another_server_apply_immediately(client, store, migrated_database):
     store.create("existing")
     # A separate store with its own connection pool stands in for the CLI, or
-    # another memai server, sharing the same database.
+    # another memcisive server, sharing the same database.
     with ConnectionPool(migrated_database, min_size=1, max_size=1) as other_pool:
         key = ClientStore(other_pool).create("added-later")
     assert add_memory(client, get_token(client, key)).status_code == 201
@@ -179,27 +179,27 @@ def test_changes_from_another_server_apply_immediately(client, store, migrated_d
 
 
 def test_startup_warns_without_active_clients(store, caplog):
-    with caplog.at_level(logging.WARNING, logger="mem_ai.main"):
+    with caplog.at_level(logging.WARNING, logger="memcisive.main"):
         check_startup()  # no error
     assert "No active clients yet" in caplog.text
 
     store.create("agent")
     store.set_active("agent", False)
     caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="mem_ai.main"):
+    with caplog.at_level(logging.WARNING, logger="memcisive.main"):
         check_startup()
     assert "No active clients yet" in caplog.text
 
     store.set_active("agent", True)
     caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="mem_ai.main"):
+    with caplog.at_level(logging.WARNING, logger="memcisive.main"):
         check_startup()
     assert "No active clients" not in caplog.text
 
 
 def test_serve_fails_without_signing_key(store, monkeypatch):
     store.create("agent")
-    monkeypatch.delenv("MEMAI_SIGNING_KEY")
+    monkeypatch.delenv("MEMCISIVE_SIGNING_KEY")
     with pytest.raises(RuntimeError, match="No signing key configured"):
         serve()
 

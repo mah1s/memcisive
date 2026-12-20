@@ -1,8 +1,8 @@
-# memai container image: runs `memai serve` by default, or any memai command
+# memcisive container image: runs `memcisive serve` by default, or any memcisive command
 # (e.g. `worker`). Settings come from the environment; secrets via *_FILE
 # paths (e.g. Docker secrets under /run/secrets/). No .env or keys are copied in.
 #
-# Two stages: `build` installs memai and its dependencies into a virtualenv with
+# Two stages: `build` installs memcisive and its dependencies into a virtualenv with
 # uv; the runtime image gets only that virtualenv, no uv or build files. Base
 # images are pinned by digest, so a rebuild gets the same bits; update the pins
 # deliberately (docs/deployment.md: Updating base images).
@@ -24,17 +24,17 @@ WORKDIR /app
 # Dependencies first, so code changes don't reinstall them.
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project
-# Then memai itself, as a regular (not editable) package: the runtime needs no src/.
+# Then memcisive itself, as a regular (not editable) package: the runtime needs no src/.
 COPY README.md ./
 COPY src ./src
 RUN uv sync --locked --no-dev --no-editable
 
 FROM ${PYTHON_IMAGE}
-LABEL org.opencontainers.image.title="memai" \
+LABEL org.opencontainers.image.title="memcisive" \
       org.opencontainers.image.description="Memory for AI agents"
 # Fixed ids (10001), so secret files on the host can be owned by exactly this user.
-RUN groupadd --system --gid 10001 memai \
-    && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin memai
+RUN groupadd --system --gid 10001 memcisive \
+    && useradd --system --uid 10001 --gid 10001 --no-create-home --shell /usr/sbin/nologin memcisive
 COPY --from=build /app/.venv /app/.venv
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
@@ -42,5 +42,5 @@ ENV PATH="/app/.venv/bin:$PATH" \
 WORKDIR /app
 USER 10001
 # Health checks are per service in compose: the API server and the worker differ.
-ENTRYPOINT ["memai"]
+ENTRYPOINT ["memcisive"]
 CMD ["serve"]

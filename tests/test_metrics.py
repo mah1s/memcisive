@@ -1,4 +1,4 @@
-"""Prometheus metrics: settings, the listener, and what each part of memai records."""
+"""Prometheus metrics: settings, the listener, and what each part of memcisive records."""
 
 import socket
 import urllib.request
@@ -8,17 +8,17 @@ from prometheus_client import REGISTRY, generate_latest
 
 from conftest import add_memory, bearer, get_token
 from fakes import ConceptEmbedder, FakeEmbedder, FakeLLM, FakeReranker, configuration, transient
-from mem_ai import config, db, metrics
-from mem_ai.llm import LLMError
-from mem_ai.memories.context import Condenser, get_condenser
-from mem_ai.memories.query import (
+from memcisive import config, db, metrics
+from memcisive.llm import LLMError
+from memcisive.memories.context import Condenser, get_condenser
+from memcisive.memories.query import (
     QueryEmbedder,
     QueryReranker,
     get_query_embedder,
     get_query_reranker,
 )
-from mem_ai.rerank import RerankError
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.rerank import RerankError
+from memcisive.worker import Worker, get_embedding_jobs
 from test_embeddings import bedrock_error, embedder as bedrock_embedder, titan_ok
 
 
@@ -72,14 +72,14 @@ def test_off_unless_a_port_is_set():
 
 @pytest.mark.parametrize("raw", ["0", "65536", "http", "-1"])
 def test_invalid_ports_are_refused(monkeypatch, raw):
-    monkeypatch.setenv("MEMAI_METRICS_PORT", raw)
-    with pytest.raises(RuntimeError, match="MEMAI_METRICS_PORT must be a port number"):
+    monkeypatch.setenv("MEMCISIVE_METRICS_PORT", raw)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_METRICS_PORT must be a port number"):
         config.get_metrics_port()
 
 
 def test_host_defaults_to_this_machine_only(monkeypatch):
     assert config.get_metrics_host() == "127.0.0.1"
-    monkeypatch.setenv("MEMAI_METRICS_HOST", "0.0.0.0")
+    monkeypatch.setenv("MEMCISIVE_METRICS_HOST", "0.0.0.0")
     assert config.get_metrics_host() == "0.0.0.0"
 
 
@@ -91,14 +91,14 @@ def free_port() -> int:
 
 def test_metrics_are_served_on_their_own_port(monkeypatch, api, token):
     port = free_port()
-    monkeypatch.setenv("MEMAI_METRICS_PORT", str(port))
+    monkeypatch.setenv("MEMCISIVE_METRICS_PORT", str(port))
     assert metrics.start("serve") == ("127.0.0.1", port)
     api.get("/v1/memories", headers=bearer(token))
     with urllib.request.urlopen(f"http://127.0.0.1:{port}/metrics", timeout=5) as r:
         text = r.read().decode()
-    assert 'memai_info{role="serve"} 1.0' in text
-    assert 'memai_http_requests_total{method="GET",route="/v1/memories",status="200"}' in text
-    assert "memai_embedding_queue_up 1.0" in text and "memai_db_pool_max" in text
+    assert 'memcisive_info{role="serve"} 1.0' in text
+    assert 'memcisive_http_requests_total{method="GET",route="/v1/memories",status="200"}' in text
+    assert "memcisive_embedding_queue_up 1.0" in text and "memcisive_db_pool_max" in text
     assert "python_gc_objects_collected_total" in text  # standard runtime metrics (process_* on Linux)
     assert api.get("/metrics").status_code == 404  # never on the API port
 
@@ -107,7 +107,7 @@ def test_a_taken_port_fails_loudly(monkeypatch):
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen()
-        monkeypatch.setenv("MEMAI_METRICS_PORT", str(taken.getsockname()[1]))
+        monkeypatch.setenv("MEMCISIVE_METRICS_PORT", str(taken.getsockname()[1]))
         with pytest.raises(OSError):
             metrics.start("worker")
 
@@ -118,13 +118,13 @@ def test_a_taken_port_fails_loudly(monkeypatch):
 def test_requests_are_counted_by_route_template_and_status(api, token):
     memory = add_memory(api, token, {"content": "tea"}).json()
     labels = {"method": "GET", "route": "/v1/memories/{memory_id}"}
-    with Delta("memai_http_requests_total", **labels, status="200") as ok, \
-            Delta("memai_http_requests_total", **labels, status="404") as missing, \
-            Delta("memai_http_request_duration_seconds_count", **labels) as timed:
+    with Delta("memcisive_http_requests_total", **labels, status="200") as ok, \
+            Delta("memcisive_http_requests_total", **labels, status="404") as missing, \
+            Delta("memcisive_http_request_duration_seconds_count", **labels) as timed:
         api.get(f"/v1/memories/{memory['id']}", headers=bearer(token))
         api.get("/v1/memories/0c1ff939-cef5-440d-8896-ee961bd68b36", headers=bearer(token))
     assert (ok.value, missing.value, timed.value) == (1, 1, 2)
-    assert value("memai_http_requests_in_progress") == 0
+    assert value("memcisive_http_requests_in_progress") == 0
 
 
 def test_labels_never_hold_client_ids_or_queries(api, token):
@@ -153,14 +153,14 @@ def test_searches_are_counted_by_mode_and_rerank(api, token, setup, fields, labe
     embed_all(api.embedder)
     setup(api)
     mode, rerank = labels
-    with Delta("memai_searches_total", endpoint="search", mode=mode, rerank=rerank) as d:
+    with Delta("memcisive_searches_total", endpoint="search", mode=mode, rerank=rerank) as d:
         assert search(api, token, **fields).status_code == 200
     assert d.value == 1
 
 
 def test_search_without_a_reranker_counts_as_fallback(client, store):
     token = get_token(client, store.create("bob"))  # development, no Bedrock key
-    with Delta("memai_searches_total", endpoint="search", mode="keyword", rerank="fallback") as d:
+    with Delta("memcisive_searches_total", endpoint="search", mode="keyword", rerank="fallback") as d:
         search(client, token)
     assert d.value == 1
 
@@ -182,8 +182,8 @@ def test_contexts_are_counted_by_outcome_and_reason(api, token, llm, memory, out
     if memory:
         add_memory(api, token, {"content": memory})
         embed_all(api.embedder)
-    with Delta("memai_contexts_total", outcome=outcome, reason=reason) as d, \
-            Delta("memai_searches_total", endpoint="context", mode="semantic",
+    with Delta("memcisive_contexts_total", outcome=outcome, reason=reason) as d, \
+            Delta("memcisive_searches_total", endpoint="context", mode="semantic",
                   rerank="reranked") as searched:
         assert context(api, token).status_code == 200
     assert d.value == 1 and searched.value == 1
@@ -191,7 +191,7 @@ def test_contexts_are_counted_by_outcome_and_reason(api, token, llm, memory, out
 
 def test_context_without_an_llm_counts_as_uncondensed(api, token):
     add_memory(api, token, {"content": "She drinks green tea."})
-    with Delta("memai_contexts_total", outcome="uncondensed", reason="no_llm") as d:
+    with Delta("memcisive_contexts_total", outcome="uncondensed", reason="no_llm") as d:
         context(api, token)
     assert d.value == 1
 
@@ -202,9 +202,9 @@ def test_context_without_an_llm_counts_as_uncondensed(api, token):
 def test_outside_calls_are_timed_by_outcome():
     ok = bedrock_embedder(titan_ok())
     refused = bedrock_embedder(bedrock_error(403, "AccessDeniedException"))
-    with Delta("memai_outside_call_duration_seconds_count", service="bedrock_embed",
+    with Delta("memcisive_outside_call_duration_seconds_count", service="bedrock_embed",
                outcome="ok") as good, \
-            Delta("memai_outside_call_duration_seconds_count", service="bedrock_embed",
+            Delta("memcisive_outside_call_duration_seconds_count", service="bedrock_embed",
                   outcome="configuration") as bad:
         ok.embed("tea")
         with pytest.raises(Exception):
@@ -217,7 +217,7 @@ def test_the_decorator_records_errors_without_a_kind():
     def broken():
         raise ValueError("bug")
 
-    with Delta("memai_outside_call_duration_seconds_count", service="test_service",
+    with Delta("memcisive_outside_call_duration_seconds_count", service="test_service",
                outcome="error") as d, pytest.raises(ValueError):
         broken()
     assert d.value == 1
@@ -225,8 +225,8 @@ def test_the_decorator_records_errors_without_a_kind():
 
 def test_billed_usage_is_counted_by_operation_and_model(api, token):
     add_memory(api, token, {"content": "She drinks green tea every day."})
-    with Delta("memai_usage_requests_total", operation="embed", model="fake-titan-v2") as req, \
-            Delta("memai_usage_tokens_total", operation="embed", model="fake-titan-v2",
+    with Delta("memcisive_usage_requests_total", operation="embed", model="fake-titan-v2") as req, \
+            Delta("memcisive_usage_tokens_total", operation="embed", model="fake-titan-v2",
                   direction="input") as tokens:
         embed_all(api.embedder)
     assert req.value == 1 and tokens.value > 0
@@ -238,9 +238,9 @@ def test_billed_usage_is_counted_by_operation_and_model(api, token):
 def test_worker_outcomes_and_chunks(api, token):
     for text in ("She drinks tea.", "She drinks tea.", "He cycles."):  # one duplicate
         add_memory(api, token, {"content": text})
-    with Delta("memai_worker_jobs_total", outcome="ready") as ready, \
-            Delta("memai_worker_chunks_total", source="embedded") as embedded, \
-            Delta("memai_worker_chunks_total", source="reused") as reused:
+    with Delta("memcisive_worker_jobs_total", outcome="ready") as ready, \
+            Delta("memcisive_worker_chunks_total", source="embedded") as embedded, \
+            Delta("memcisive_worker_chunks_total", source="reused") as reused:
         worker = Worker(get_embedding_jobs(), api.embedder, concurrency=1)
         while worker.run_once():
             pass
@@ -250,10 +250,10 @@ def test_worker_outcomes_and_chunks(api, token):
 def test_worker_paused_gauge(api, token):
     add_memory(api, token, {"content": "tea"})
     worker = Worker(get_embedding_jobs(), FakeEmbedder(configuration()), concurrency=1)
-    assert value("memai_worker_paused") == 0
-    with Delta("memai_worker_jobs_total", outcome="paused") as paused:
+    assert value("memcisive_worker_paused") == 0
+    with Delta("memcisive_worker_jobs_total", outcome="paused") as paused:
         worker.run_once()
-    assert paused.value == 1 and value("memai_worker_paused") == 1
+    assert paused.value == 1 and value("memcisive_worker_paused") == 1
 
 
 # ---- read at scrape time -------------------------------------------------------------------------
@@ -267,14 +267,14 @@ def collect(collector) -> dict:
 def test_queue_collector_reads_the_queue(api, token):
     add_memory(api, token, {"content": "tea"})
     samples = collect(metrics.QueueCollector())
-    assert samples[("memai_embedding_queue_up", ())] == 1
-    assert samples[("memai_embedding_queue_jobs", (("state", "due"),))] == 1
-    assert samples[("memai_embedding_queue_jobs", (("state", "failed"),))] == 0
-    assert samples[("memai_embedding_queue_oldest_unclaimed_seconds", ())] >= 0
+    assert samples[("memcisive_embedding_queue_up", ())] == 1
+    assert samples[("memcisive_embedding_queue_jobs", (("state", "due"),))] == 1
+    assert samples[("memcisive_embedding_queue_jobs", (("state", "failed"),))] == 0
+    assert samples[("memcisive_embedding_queue_oldest_unclaimed_seconds", ())] >= 0
 
 
 def test_queue_collector_caches_and_survives_a_database_outage(monkeypatch):
-    from mem_ai.memories.jobs import JobAdmin
+    from memcisive.memories.jobs import JobAdmin
 
     calls = []
 
@@ -284,7 +284,7 @@ def test_queue_collector_caches_and_survives_a_database_outage(monkeypatch):
 
     monkeypatch.setattr(JobAdmin, "stats", down)
     collector = metrics.QueueCollector()
-    assert collect(collector) == {("memai_embedding_queue_up", ()): 0}
+    assert collect(collector) == {("memcisive_embedding_queue_up", ()): 0}
     collect(collector)
     assert len(calls) == 1  # cached for CACHE_SECONDS
 
@@ -292,11 +292,11 @@ def test_queue_collector_caches_and_survives_a_database_outage(monkeypatch):
 def test_pool_collector(api, token):
     api.get("/v1/memories", headers=bearer(token))
     samples = collect(metrics.PoolCollector())
-    in_use = samples[("memai_db_pool_connections", (("state", "in_use"),))]
-    idle = samples[("memai_db_pool_connections", (("state", "idle"),))]
+    in_use = samples[("memcisive_db_pool_connections", (("state", "in_use"),))]
+    idle = samples[("memcisive_db_pool_connections", (("state", "idle"),))]
     assert in_use >= 0 and idle >= 1
-    assert samples[("memai_db_pool_max", ())] == 10
-    assert samples[("memai_db_pool_requests_waiting", ())] == 0
+    assert samples[("memcisive_db_pool_max", ())] == 10
+    assert samples[("memcisive_db_pool_requests_waiting", ())] == 0
 
 
 def test_pool_collector_reports_nothing_without_a_pool():

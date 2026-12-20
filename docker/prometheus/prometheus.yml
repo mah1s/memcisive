@@ -10,14 +10,14 @@ rule_files:
   - /etc/prometheus/alerts.yml
 
 scrape_configs:
-  - job_name: memai-api
+  - job_name: memcisive-api
     dns_sd_configs:
       - names: [api]
         type: A
         port: 9464
         refresh_interval: 30s
 
-  - job_name: memai-worker
+  - job_name: memcisive-worker
     dns_sd_configs:
       - names: [worker]
         type: A
