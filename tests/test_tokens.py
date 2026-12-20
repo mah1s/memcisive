@@ -11,8 +11,8 @@ import pytest
 from conftest import add_memory, bearer, get_token, private_pem, public_pem
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from mem_ai.auth.signing_keys import get_keyring
-from mem_ai.config import get_token_ttl, token_strict_mode
+from memcisive.auth.signing_keys import get_keyring
+from memcisive.config import get_token_ttl, token_strict_mode
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def sign(key, kid=None, **overrides):
     """Build a token the way an attacker or a misconfigured server might."""
     now = int(time.time())
     claims = {
-        "iss": "memai", "aud": "memai-api", "sub": "agent", "scope": "memory:write",
+        "iss": "memcisive", "aud": "memcisive-api", "sub": "agent", "scope": "memory:write",
         "iat": now, "nbf": now, "exp": now + 600, "jti": "test", "kh": "0" * 16,
     }
     claims.update(overrides)
@@ -68,15 +68,15 @@ def test_invalid_claims_are_401(client, signing_key, overrides):
 
 
 def test_issuer_and_audience_are_configurable(client, store, api_key, monkeypatch):
-    monkeypatch.setenv("MEMAI_TOKEN_ISSUER", "https://memai.example.com")
-    monkeypatch.setenv("MEMAI_TOKEN_AUDIENCE", "memai-prod")
+    monkeypatch.setenv("MEMCISIVE_TOKEN_ISSUER", "https://memcisive.example.com")
+    monkeypatch.setenv("MEMCISIVE_TOKEN_AUDIENCE", "memcisive-prod")
     token = get_token(client, api_key)
     claims = jwt.decode(token, options={"verify_signature": False})
-    assert (claims["iss"], claims["aud"]) == ("https://memai.example.com", "memai-prod")
+    assert (claims["iss"], claims["aud"]) == ("https://memcisive.example.com", "memcisive-prod")
     assert add_memory(client, token).status_code == 201
 
     # A token from a server with different settings is rejected here.
-    monkeypatch.setenv("MEMAI_TOKEN_AUDIENCE", "memai-staging")
+    monkeypatch.setenv("MEMCISIVE_TOKEN_AUDIENCE", "memcisive-staging")
     assert add_memory(client, token).status_code == 401
 
 
@@ -84,7 +84,7 @@ def test_issuer_and_audience_are_configurable(client, store, api_key, monkeypatc
 
 
 def test_token_signed_with_unknown_key_is_401(client, other_key):
-    # Claims the active key id, but signed by a key memai never had.
+    # Claims the active key id, but signed by a key memcisive never had.
     assert add_memory(client, sign(other_key)).status_code == 401
 
 
@@ -97,7 +97,7 @@ def test_unknown_or_missing_kid_is_401(client, signing_key):
 
 def test_alg_none_is_401(client):
     now = int(time.time())
-    claims = {"iss": "memai", "aud": "memai-api", "sub": "agent", "scope": "memory:write",
+    claims = {"iss": "memcisive", "aud": "memcisive-api", "sub": "agent", "scope": "memory:write",
               "iat": now, "nbf": now, "exp": now + 600, "jti": "x", "kh": "0" * 16}
     token = jwt.encode(claims, None, algorithm="none", headers={"kid": get_keyring().active.kid})
     assert add_memory(client, token).status_code == 401
@@ -112,7 +112,7 @@ def test_hs256_forged_with_public_key_is_401(client, signing_key):
     now = int(time.time())
     header = b64(json.dumps({"alg": "HS256", "typ": "JWT", "kid": get_keyring().active.kid}).encode())
     payload = b64(json.dumps({
-        "iss": "memai", "aud": "memai-api", "sub": "agent", "scope": "memory:write",
+        "iss": "memcisive", "aud": "memcisive-api", "sub": "agent", "scope": "memory:write",
         "iat": now, "nbf": now, "exp": now + 600, "jti": "x", "kh": "0" * 16,
     }).encode())
     secret = public_pem(signing_key).encode()
@@ -129,7 +129,7 @@ def test_garbage_tokens_are_401(client):
 
 
 def test_jwks_publishes_public_keys_only(client, signing_key, other_key, monkeypatch):
-    monkeypatch.setenv("MEMAI_PREVIOUS_SIGNING_KEYS", public_pem(other_key))
+    monkeypatch.setenv("MEMCISIVE_PREVIOUS_SIGNING_KEYS", public_pem(other_key))
     r = client.get("/.well-known/jwks.json")
     assert r.status_code == 200
     keys = r.json()["keys"]
@@ -138,9 +138,9 @@ def test_jwks_publishes_public_keys_only(client, signing_key, other_key, monkeyp
         assert k["kty"] == "RSA" and k["alg"] == "RS256" and k["use"] == "sig"
         assert set(k) == {"kty", "use", "alg", "kid", "n", "e"}  # no private parts
 
-    # The published key really verifies memai tokens (as another service would).
+    # The published key really verifies memcisive tokens (as another service would).
     jwk = jwt.PyJWK(keys[0])
-    jwt.decode(sign(signing_key), jwk.key, algorithms=["RS256"], audience="memai-api")
+    jwt.decode(sign(signing_key), jwk.key, algorithms=["RS256"], audience="memcisive-api")
 
 
 # ---- rotation ---------------------------------------------------------------------
@@ -150,10 +150,10 @@ def test_rotation_keeps_old_tokens_valid_until_key_is_dropped(client, api_key, s
     old_token = get_token(client, api_key)
     old_kid = get_keyring().active.kid
 
-    # Rotate: new active key, old key moves to MEMAI_PREVIOUS_SIGNING_KEYS.
+    # Rotate: new active key, old key moves to MEMCISIVE_PREVIOUS_SIGNING_KEYS.
     new_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(new_key))
-    monkeypatch.setenv("MEMAI_PREVIOUS_SIGNING_KEYS", private_pem(signing_key))
+    monkeypatch.setenv("MEMCISIVE_SIGNING_KEY", private_pem(new_key))
+    monkeypatch.setenv("MEMCISIVE_PREVIOUS_SIGNING_KEYS", private_pem(signing_key))
 
     new_token = get_token(client, api_key)
     assert jwt.get_unverified_header(new_token)["kid"] != old_kid
@@ -161,14 +161,14 @@ def test_rotation_keeps_old_tokens_valid_until_key_is_dropped(client, api_key, s
     assert add_memory(client, new_token).status_code == 201
 
     # Drop the previous key: tokens it signed stop working.
-    monkeypatch.delenv("MEMAI_PREVIOUS_SIGNING_KEYS")
+    monkeypatch.delenv("MEMCISIVE_PREVIOUS_SIGNING_KEYS")
     assert add_memory(client, old_token).status_code == 401
     assert add_memory(client, new_token).status_code == 201
 
 
 def test_previous_keys_accept_several_pem_blocks(other_key, monkeypatch):
     third = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    monkeypatch.setenv("MEMAI_PREVIOUS_SIGNING_KEYS", public_pem(other_key) + private_pem(third))
+    monkeypatch.setenv("MEMCISIVE_PREVIOUS_SIGNING_KEYS", public_pem(other_key) + private_pem(third))
     assert len(get_keyring().keys) == 3
 
 
@@ -178,30 +178,30 @@ def test_previous_keys_accept_several_pem_blocks(other_key, monkeypatch):
 def test_signing_key_from_file(client, api_key, signing_key, tmp_path, monkeypatch):
     path = tmp_path / "signing.pem"
     path.write_text(private_pem(signing_key))
-    monkeypatch.delenv("MEMAI_SIGNING_KEY")
-    monkeypatch.setenv("MEMAI_SIGNING_KEY_FILE", str(path))
+    monkeypatch.delenv("MEMCISIVE_SIGNING_KEY")
+    monkeypatch.setenv("MEMCISIVE_SIGNING_KEY_FILE", str(path))
     assert add_memory(client, get_token(client, api_key)).status_code == 201
 
 
 def test_signing_key_with_escaped_newlines(client, api_key, signing_key, monkeypatch):
-    monkeypatch.setenv("MEMAI_SIGNING_KEY", private_pem(signing_key).replace("\n", "\\n"))
+    monkeypatch.setenv("MEMCISIVE_SIGNING_KEY", private_pem(signing_key).replace("\n", "\\n"))
     assert add_memory(client, get_token(client, api_key)).status_code == 201
 
 
 @pytest.mark.parametrize(
     "setup, message",
     [
-        (lambda m, k, o, p: m.delenv("MEMAI_SIGNING_KEY"), "No signing key configured"),
-        (lambda m, k, o, p: m.setenv("MEMAI_SIGNING_KEY_FILE", str(p)), "not both"),
-        (lambda m, k, o, p: m.setenv("MEMAI_SIGNING_KEY", public_pem(k)), "exactly one RSA private key"),
-        (lambda m, k, o, p: m.setenv("MEMAI_SIGNING_KEY", private_pem(k) + private_pem(o)),
+        (lambda m, k, o, p: m.delenv("MEMCISIVE_SIGNING_KEY"), "No signing key configured"),
+        (lambda m, k, o, p: m.setenv("MEMCISIVE_SIGNING_KEY_FILE", str(p)), "not both"),
+        (lambda m, k, o, p: m.setenv("MEMCISIVE_SIGNING_KEY", public_pem(k)), "exactly one RSA private key"),
+        (lambda m, k, o, p: m.setenv("MEMCISIVE_SIGNING_KEY", private_pem(k) + private_pem(o)),
          "exactly one RSA private key"),
-        (lambda m, k, o, p: m.setenv("MEMAI_SIGNING_KEY", "not a pem"), "No signing key|exactly one"),
-        (lambda m, k, o, p: m.setenv("MEMAI_PREVIOUS_SIGNING_KEYS",
+        (lambda m, k, o, p: m.setenv("MEMCISIVE_SIGNING_KEY", "not a pem"), "No signing key|exactly one"),
+        (lambda m, k, o, p: m.setenv("MEMCISIVE_PREVIOUS_SIGNING_KEYS",
                                      "-----BEGIN PUBLIC KEY-----\nAAAA\n-----END PUBLIC KEY-----"),
          "invalid key"),
         (lambda m, k, o, p: m.setenv(
-            "MEMAI_SIGNING_KEY",
+            "MEMCISIVE_SIGNING_KEY",
             private_pem(rsa.generate_private_key(public_exponent=65537, key_size=1024))),
          "at least 2048 bits"),
     ],
@@ -214,7 +214,7 @@ def test_invalid_signing_key_config_is_an_error(monkeypatch, signing_key, other_
 
 
 def test_missing_signing_key_makes_token_endpoint_fail_closed(client, api_key, monkeypatch):
-    monkeypatch.delenv("MEMAI_SIGNING_KEY")
+    monkeypatch.delenv("MEMCISIVE_SIGNING_KEY")
     with pytest.raises(RuntimeError):
         client.post("/v1/auth/token", headers=bearer(api_key))
 
@@ -224,19 +224,19 @@ def test_missing_signing_key_makes_token_endpoint_fail_closed(client, api_key, m
 
 @pytest.mark.parametrize("value", ["abc", "59", "86401", "-5"])
 def test_invalid_ttl_is_an_error(monkeypatch, value):
-    monkeypatch.setenv("MEMAI_TOKEN_TTL", value)
-    with pytest.raises(RuntimeError, match="MEMAI_TOKEN_TTL"):
+    monkeypatch.setenv("MEMCISIVE_TOKEN_TTL", value)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_TOKEN_TTL"):
         get_token_ttl()
 
 
 @pytest.mark.parametrize("value, expected", [("", False), ("false", False), ("0", False),
                                              ("true", True), ("YES", True), ("1", True)])
 def test_strict_mode_values(monkeypatch, value, expected):
-    monkeypatch.setenv("MEMAI_TOKEN_STRICT", value)
+    monkeypatch.setenv("MEMCISIVE_TOKEN_STRICT", value)
     assert token_strict_mode() is expected
 
 
 def test_invalid_strict_value_is_an_error(monkeypatch):
-    monkeypatch.setenv("MEMAI_TOKEN_STRICT", "maybe")
-    with pytest.raises(RuntimeError, match="MEMAI_TOKEN_STRICT"):
+    monkeypatch.setenv("MEMCISIVE_TOKEN_STRICT", "maybe")
+    with pytest.raises(RuntimeError, match="MEMCISIVE_TOKEN_STRICT"):
         token_strict_mode()

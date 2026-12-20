@@ -1,4 +1,4 @@
-"""How memai serve runs (mem_ai.server): body limit, thread pool, proxy headers, shutdown."""
+"""How memcisive serve runs (memcisive.server): body limit, thread pool, proxy headers, shutdown."""
 
 import json
 import logging
@@ -13,44 +13,44 @@ import uvicorn
 
 from conftest import add_memory, bearer, get_token
 from fakes import ConceptEmbedder, FakeLLM, FakeReranker
-from mem_ai import config, db, server
-from mem_ai.main import check_startup, create_app
-from mem_ai.memories.context import Condenser, get_condenser
-from mem_ai.memories.query import (
+from memcisive import config, db, server
+from memcisive.main import check_startup, create_app
+from memcisive.memories.context import Condenser, get_condenser
+from memcisive.memories.query import (
     QueryEmbedder,
     QueryReranker,
     get_query_embedder,
     get_query_reranker,
 )
-from mem_ai.server import MAX_BODY_BYTES, BodySizeLimitMiddleware, server_config
+from memcisive.server import MAX_BODY_BYTES, BodySizeLimitMiddleware, server_config
 
 # ---- settings -----------------------------------------------------------------------------
 
 
 def test_server_threads_default_and_range(monkeypatch):
     assert config.get_server_threads() == 100
-    monkeypatch.setenv("MEMAI_SERVER_THREADS", "250")
+    monkeypatch.setenv("MEMCISIVE_SERVER_THREADS", "250")
     assert config.get_server_threads() == 250
     for bad in ("0", "1001", "many", "1.5"):
-        monkeypatch.setenv("MEMAI_SERVER_THREADS", bad)
-        with pytest.raises(RuntimeError, match="MEMAI_SERVER_THREADS"):
+        monkeypatch.setenv("MEMCISIVE_SERVER_THREADS", bad)
+        with pytest.raises(RuntimeError, match="MEMCISIVE_SERVER_THREADS"):
             config.get_server_threads()
 
 
 def test_forwarded_allow_ips(monkeypatch):
     assert config.get_forwarded_allow_ips() == "127.0.0.1,::1"
-    monkeypatch.setenv("MEMAI_FORWARDED_ALLOW_IPS", " 172.16.0.0/12, 10.0.0.5 ")
+    monkeypatch.setenv("MEMCISIVE_FORWARDED_ALLOW_IPS", " 172.16.0.0/12, 10.0.0.5 ")
     assert config.get_forwarded_allow_ips() == "172.16.0.0/12,10.0.0.5"
-    monkeypatch.setenv("MEMAI_FORWARDED_ALLOW_IPS", "*")
+    monkeypatch.setenv("MEMCISIVE_FORWARDED_ALLOW_IPS", "*")
     assert config.get_forwarded_allow_ips() == "*"
     for bad in ("nginx", "10.0.0.1,", "300.1.1.1"):
-        monkeypatch.setenv("MEMAI_FORWARDED_ALLOW_IPS", bad)
-        with pytest.raises(RuntimeError, match="MEMAI_FORWARDED_ALLOW_IPS"):
+        monkeypatch.setenv("MEMCISIVE_FORWARDED_ALLOW_IPS", bad)
+        with pytest.raises(RuntimeError, match="MEMCISIVE_FORWARDED_ALLOW_IPS"):
             config.get_forwarded_allow_ips()
 
 
-@pytest.mark.parametrize("name, value", [("MEMAI_SERVER_THREADS", "0"),
-                                         ("MEMAI_FORWARDED_ALLOW_IPS", "proxy")])
+@pytest.mark.parametrize("name, value", [("MEMCISIVE_SERVER_THREADS", "0"),
+                                         ("MEMCISIVE_FORWARDED_ALLOW_IPS", "proxy")])
 def test_startup_refuses_invalid_server_settings(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(RuntimeError, match=name):
@@ -58,7 +58,7 @@ def test_startup_refuses_invalid_server_settings(monkeypatch, name, value):
 
 
 def test_server_config(monkeypatch):
-    monkeypatch.setenv("MEMAI_FORWARDED_ALLOW_IPS", "172.16.0.0/12")
+    monkeypatch.setenv("MEMCISIVE_FORWARDED_ALLOW_IPS", "172.16.0.0/12")
     cfg = server_config(object(), "0.0.0.0", 8282)
     assert (cfg.host, cfg.port, cfg.proxy_headers, cfg.forwarded_allow_ips) == (
         "0.0.0.0", 8282, True, "172.16.0.0/12")
@@ -68,7 +68,7 @@ def test_server_config(monkeypatch):
 
 
 def test_thread_limit(monkeypatch):
-    monkeypatch.setenv("MEMAI_SERVER_THREADS", "7")
+    monkeypatch.setenv("MEMCISIVE_SERVER_THREADS", "7")
 
     async def size():
         server.set_thread_limit()
@@ -78,7 +78,7 @@ def test_thread_limit(monkeypatch):
 
 
 def test_app_sets_the_thread_limit_at_startup(monkeypatch, client):
-    monkeypatch.setenv("MEMAI_SERVER_THREADS", "9")
+    monkeypatch.setenv("MEMCISIVE_SERVER_THREADS", "9")
     seen = []
 
     @client.app.get("/threads")
@@ -249,12 +249,12 @@ def test_shutdown_lets_requests_in_progress_finish(running, live_token, slow_app
                                                ("10.0.0.1", "127.0.0.1")])
 def test_access_line_has_the_callers_address_from_trusted_proxies_only(
         monkeypatch, slow_app, caplog, trusted, expected):
-    monkeypatch.setenv("MEMAI_FORWARDED_ALLOW_IPS", trusted)
+    monkeypatch.setenv("MEMCISIVE_FORWARDED_ALLOW_IPS", trusted)
     running = RunningServer(slow_app)
     try:
-        with caplog.at_level(logging.INFO, logger="mem_ai.access"):
+        with caplog.at_level(logging.INFO, logger="memcisive.access"):
             httpx.get(f"{running.url}/v1/memories", headers={"X-Forwarded-For": "203.0.113.7"})
     finally:
         running.stop()
-    [line] = [r for r in caplog.records if r.name == "mem_ai.access"]
+    [line] = [r for r in caplog.records if r.name == "memcisive.access"]
     assert (line.status, line.client_ip) == (401, expected)

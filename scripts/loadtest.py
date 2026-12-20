@@ -1,13 +1,13 @@
-"""Load test for one `memai serve` process, with Bedrock and the LLM faked at set latencies.
+"""Load test for one `memcisive serve` process, with Bedrock and the LLM faked at set latencies.
 
 Measures throughput and latency of an endpoint at a given concurrency, and whether
-requests waited for a thread or a database connection, to size MEMAI_SERVER_THREADS
-and MEMAI_DB_POOL_SIZE. Makes no Bedrock or Anthropic calls (nothing is billed).
+requests waited for a thread or a database connection, to size MEMCISIVE_SERVER_THREADS
+and MEMCISIVE_DB_POOL_SIZE. Makes no Bedrock or Anthropic calls (nothing is billed).
 
     uv run python scripts/loadtest.py --endpoint context --concurrency 60 --threads 40
 
 By default it starts a throwaway PostgreSQL in Docker (like the tests) and removes it
-afterwards. With --database-url it uses that database instead (memai's runtime role;
+afterwards. With --database-url it uses that database instead (memcisive's runtime role;
 --migration-database-url: the owner, if another role), adding a client named
 loadtest-<random> with --memories memories, and deleting it at the end. Point
 --database-url at a connection pooler such as PgBouncer to measure through it.
@@ -44,7 +44,7 @@ POSTGRES_IMAGE = "pgvector/pgvector:pg17"
 
 
 def _vector(text: str) -> list[float]:
-    from mem_ai.embeddings import EMBEDDING_DIMENSIONS
+    from memcisive.embeddings import EMBEDDING_DIMENSIONS
 
     seed = hashlib.sha256(text.encode()).digest()
     raw = [seed[i % 32] - 127.5 + i % 5 for i in range(EMBEDDING_DIMENSIONS)]
@@ -59,7 +59,7 @@ class SlowEmbedder:
         self.latency = latency
 
     def embed(self, text: str):
-        from mem_ai.embeddings import Embedding
+        from memcisive.embeddings import Embedding
 
         time.sleep(self.latency)
         return Embedding(_vector(text), len(text.split()))
@@ -72,7 +72,7 @@ class SlowReranker:
         self.latency = latency
 
     def rerank(self, query, documents, top_n):
-        from mem_ai.rerank import Ranked, Ranking
+        from memcisive.rerank import Ranked, Ranking
 
         time.sleep(self.latency)
         n = len(documents)
@@ -88,7 +88,7 @@ class SlowLLM:
 
     def complete(self, system, user, max_tokens, schema=None, effort="low", thinking=False,
                  timeout=None):
-        from mem_ai.llm import Completion
+        from memcisive.llm import Completion
 
         time.sleep(min(self.latency, timeout) if timeout else self.latency)
         payload = json.JSONDecoder().raw_decode(user, user.index("{"))[0]
@@ -100,13 +100,13 @@ class SlowLLM:
 
 
 def serve(args: argparse.Namespace) -> None:
-    """The child process: memai's app with the fakes, on uvicorn."""
+    """The child process: memcisive's app with the fakes, on uvicorn."""
     import uvicorn
 
-    from mem_ai import db, logs, metrics, server
-    from mem_ai.main import app
-    from mem_ai.memories.context import Condenser, get_condenser
-    from mem_ai.memories.query import (QueryEmbedder, QueryReranker, get_query_embedder,
+    from memcisive import db, logs, metrics, server
+    from memcisive.main import app
+    from memcisive.memories.context import Condenser, get_condenser
+    from memcisive.memories.query import (QueryEmbedder, QueryReranker, get_query_embedder,
                                        get_query_reranker)
 
     embedder = SlowEmbedder(args.embed_latency)
@@ -124,8 +124,8 @@ def serve(args: argparse.Namespace) -> None:
 
 
 def start_database():
-    """A throwaway PostgreSQL with pgvector, set up like production: `memai` owns the
-    database, `memai_app` is the runtime role. Returns the container and both URLs."""
+    """A throwaway PostgreSQL with pgvector, set up like production: `memcisive` owns the
+    database, `memcisive_app` is the runtime role. Returns the container and both URLs."""
     import psycopg
 
     os.environ.setdefault("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE", "/var/run/docker.sock")
@@ -134,23 +134,23 @@ def start_database():
     container = PostgresContainer(POSTGRES_IMAGE, driver=None).start()
     url = container.get_connection_url()
     with psycopg.connect(url, autocommit=True) as conn:
-        for role in ("memai", "memai_app"):
+        for role in ("memcisive", "memcisive_app"):
             conn.execute(f"CREATE ROLE {role} LOGIN PASSWORD '{role}' NOSUPERUSER NOBYPASSRLS")
-        conn.execute("CREATE DATABASE memai OWNER memai")
-    admin = url.rsplit("/", 1)[0] + "/memai"
+        conn.execute("CREATE DATABASE memcisive OWNER memcisive")
+    admin = url.rsplit("/", 1)[0] + "/memcisive"
     with psycopg.connect(admin, autocommit=True) as conn:
         conn.execute("CREATE EXTENSION vector")
     credentials = url.split("//", 1)[1].split("@", 1)[0]
-    return (container, admin.replace(credentials, "memai_app:memai_app", 1),
-            admin.replace(credentials, "memai:memai", 1))
+    return (container, admin.replace(credentials, "memcisive_app:memcisive_app", 1),
+            admin.replace(credentials, "memcisive:memcisive", 1))
 
 
 def seed(client_id: str, count: int) -> str:
     """Create the client and its memories, embedded; return its API key."""
-    from mem_ai import db
-    from mem_ai.auth import get_client_store
-    from mem_ai.memories.store import get_memory_store
-    from mem_ai.worker import Worker, get_embedding_jobs
+    from memcisive import db
+    from memcisive.auth import get_client_store
+    from memcisive.memories.store import get_memory_store
+    from memcisive.worker import Worker, get_embedding_jobs
 
     db.upgrade()
     key = get_client_store().create(client_id)
@@ -184,9 +184,9 @@ def request_for(endpoint: str, n: int):
 
 
 def scrape(text: str) -> dict[str, float]:
-    wanted = {"memai_db_pool_requests_waiting": "pool_waiting",
-              'memai_db_pool_connections{state="in_use"}': "pool_in_use",
-              "memai_http_requests_in_progress": "in_progress"}
+    wanted = {"memcisive_db_pool_requests_waiting": "pool_waiting",
+              'memcisive_db_pool_connections{state="in_use"}': "pool_in_use",
+              "memcisive_http_requests_in_progress": "in_progress"}
     found = {}
     for line in text.splitlines():
         name, _, value = line.rpartition(" ")
@@ -260,8 +260,8 @@ def main() -> int:
     parser.add_argument("--endpoint", choices=ENDPOINTS, default="search")
     parser.add_argument("--concurrency", type=int, default=50, help="requests in flight")
     parser.add_argument("--seconds", type=float, default=20)
-    parser.add_argument("--threads", type=int, default=100, help="MEMAI_SERVER_THREADS")
-    parser.add_argument("--pool-size", type=int, default=10, help="MEMAI_DB_POOL_SIZE")
+    parser.add_argument("--threads", type=int, default=100, help="MEMCISIVE_SERVER_THREADS")
+    parser.add_argument("--pool-size", type=int, default=10, help="MEMCISIVE_DB_POOL_SIZE")
     parser.add_argument("--memories", type=int, default=300)
     parser.add_argument("--embed-latency", type=float, default=0.15, help="seconds")
     parser.add_argument("--rerank-latency", type=float, default=0.35, help="seconds")
@@ -270,7 +270,7 @@ def main() -> int:
     parser.add_argument("--migration-database-url",
                         help="with --database-url: the owner role, if not the same")
     parser.add_argument("--prepared-statements", choices=["true", "false"], default="true",
-                        help="MEMAI_DB_PREPARED_STATEMENTS")
+                        help="MEMCISIVE_DB_PREPARED_STATEMENTS")
     parser.add_argument("--port", type=int, default=8383)
     parser.add_argument("--serve", type=int, help=argparse.SUPPRESS)  # child process
     args = parser.parse_args()
@@ -284,19 +284,19 @@ def main() -> int:
     else:
         print("Starting a throwaway PostgreSQL in Docker...")
         container, url, owner_url = start_database()
-    from mem_ai.auth.signing_keys import generate_private_key_pem
+    from memcisive.auth.signing_keys import generate_private_key_pem
 
-    # memai loads .env without overriding set variables: blank its settings (empty = unset).
-    env = {k: ("" if k.startswith("MEMAI_") else v) for k, v in os.environ.items()}
+    # memcisive loads .env without overriding set variables: blank its settings (empty = unset).
+    env = {k: ("" if k.startswith("MEMCISIVE_") else v) for k, v in os.environ.items()}
     env.update({
-        "MEMAI_DATABASE_URL": url, "MEMAI_MIGRATION_DATABASE_URL": owner_url,
-        "MEMAI_DB_PREPARED_STATEMENTS": args.prepared_statements,
-        "MEMAI_ENV": "development",
-        "MEMAI_SIGNING_KEY": generate_private_key_pem(),
-        "MEMAI_RATE_LIMIT": "0", "MEMAI_CONTEXT_RATE_LIMIT": "0",
-        "MEMAI_SERVER_THREADS": str(args.threads), "MEMAI_DB_POOL_SIZE": str(args.pool_size),
-        "MEMAI_METRICS_PORT": str(args.port + 1), "MEMAI_LOG_LEVEL": "WARNING",
-        "MEMAI_LOG_FORMAT": "text",
+        "MEMCISIVE_DATABASE_URL": url, "MEMCISIVE_MIGRATION_DATABASE_URL": owner_url,
+        "MEMCISIVE_DB_PREPARED_STATEMENTS": args.prepared_statements,
+        "MEMCISIVE_ENV": "development",
+        "MEMCISIVE_SIGNING_KEY": generate_private_key_pem(),
+        "MEMCISIVE_RATE_LIMIT": "0", "MEMCISIVE_CONTEXT_RATE_LIMIT": "0",
+        "MEMCISIVE_SERVER_THREADS": str(args.threads), "MEMCISIVE_DB_POOL_SIZE": str(args.pool_size),
+        "MEMCISIVE_METRICS_PORT": str(args.port + 1), "MEMCISIVE_LOG_LEVEL": "WARNING",
+        "MEMCISIVE_LOG_FORMAT": "text",
     })
     os.environ.clear()
     os.environ.update(env)  # also for seeding in this process
@@ -330,8 +330,8 @@ def main() -> int:
         if container is not None:
             container.stop()
         elif args.database_url:
-            from mem_ai import db
-            from mem_ai.auth import get_client_store
+            from memcisive import db
+            from memcisive.auth import get_client_store
 
             get_client_store().delete(client_id)
             db.close_pools()

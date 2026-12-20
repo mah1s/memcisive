@@ -10,8 +10,8 @@ import json
 import pytest
 from conftest import bearer, get_token
 
-from mem_ai import db
-from mem_ai.memories.store import get_memory_store
+from memcisive import db
+from memcisive.memories.store import get_memory_store
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ def test_nothing_of_another_client_is_observable(client, tokens):
 def test_client_setting_never_leaks_to_the_next_pooled_request(monkeypatch, store):
     """With a one-connection pool, each request reuses the previous request's
     connection. The client setting must not survive the transaction."""
-    monkeypatch.setenv("MEMAI_DB_POOL_SIZE", "1")
+    monkeypatch.setenv("MEMCISIVE_DB_POOL_SIZE", "1")
     store.create("alice")
     memories = get_memory_store()
     memories.create("alice", "a")
@@ -82,7 +82,7 @@ def test_client_setting_never_leaks_to_the_next_pooled_request(monkeypatch, stor
             raise ValueError("a request that fails half-way")
 
     with db.get_pool().connection() as conn:
-        setting = conn.execute("SELECT current_setting('memai.client_id', true)").fetchone()[0]
+        setting = conn.execute("SELECT current_setting('memcisive.client_id', true)").fetchone()[0]
         assert setting in (None, "")
         assert conn.execute("SELECT count(*) FROM memories").fetchone()[0] == 0
 

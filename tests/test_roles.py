@@ -7,28 +7,28 @@ import psycopg
 import pytest
 from psycopg import sql
 
-from mem_ai import config, db
-from mem_ai.cli import run
-from mem_ai.main import check_startup
-from mem_ai.usage import MIN_KEEP_DAYS, prune_usage, usage_report
+from memcisive import config, db
+from memcisive.cli import run
+from memcisive.main import check_startup
+from memcisive.usage import MIN_KEEP_DAYS, prune_usage, usage_report
 
 # ---- settings -----------------------------------------------------------------------------
 
 
 def test_migration_url_falls_back_to_the_runtime_url(monkeypatch, migrated_database):
-    monkeypatch.delenv("MEMAI_MIGRATION_DATABASE_URL")
+    monkeypatch.delenv("MEMCISIVE_MIGRATION_DATABASE_URL")
     assert config.get_migration_database_url() == migrated_database
 
 
 def test_migration_url_from_file_and_validation(monkeypatch, tmp_path, owner_database_url):
-    monkeypatch.delenv("MEMAI_MIGRATION_DATABASE_URL")
+    monkeypatch.delenv("MEMCISIVE_MIGRATION_DATABASE_URL")
     path = tmp_path / "owner-url"
     path.write_text(owner_database_url + "\n")
-    monkeypatch.setenv("MEMAI_MIGRATION_DATABASE_URL_FILE", str(path))
+    monkeypatch.setenv("MEMCISIVE_MIGRATION_DATABASE_URL_FILE", str(path))
     assert config.get_migration_database_url() == owner_database_url
-    monkeypatch.delenv("MEMAI_MIGRATION_DATABASE_URL_FILE")
-    monkeypatch.setenv("MEMAI_MIGRATION_DATABASE_URL", "mysql://nope")
-    with pytest.raises(RuntimeError, match="MEMAI_MIGRATION_DATABASE_URL must start with"):
+    monkeypatch.delenv("MEMCISIVE_MIGRATION_DATABASE_URL_FILE")
+    monkeypatch.setenv("MEMCISIVE_MIGRATION_DATABASE_URL", "mysql://nope")
+    with pytest.raises(RuntimeError, match="MEMCISIVE_MIGRATION_DATABASE_URL must start with"):
         config.get_migration_database_url()
 
 
@@ -63,7 +63,7 @@ def test_runtime_role_reads_the_schema_version(runtime):
 
 def test_runtime_role_is_not_the_owner(store):
     role = db.current_role()
-    assert (role.name, role.owns_tables) == ("memai_app", False)
+    assert (role.name, role.owns_tables) == ("memcisive_app", False)
 
 
 # ---- the owner at runtime -------------------------------------------------------------------
@@ -72,31 +72,31 @@ def test_runtime_role_is_not_the_owner(store):
 @pytest.fixture
 def as_owner(monkeypatch, owner_database_url, store):
     store.create("agent")
-    monkeypatch.setenv("MEMAI_DATABASE_URL", owner_database_url)
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", "anthropic-key")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", owner_database_url)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", "api-server-key")
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", "anthropic-key")
 
 
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_owner_is_refused_outside_development(as_owner, monkeypatch, env):
-    monkeypatch.setenv("MEMAI_ENV", env)
+    monkeypatch.setenv("MEMCISIVE_ENV", env)
     assert db.current_role().owns_tables
-    with pytest.raises(RuntimeError, match="owns memai's tables"):
+    with pytest.raises(RuntimeError, match="owns memcisive's tables"):
         check_startup()
 
 
 def test_owner_only_warns_in_development(as_owner, caplog):
     check_startup()
-    assert "owns memai's tables" in caplog.text and "MEMAI_ENV=development" in caplog.text
+    assert "owns memcisive's tables" in caplog.text and "MEMCISIVE_ENV=development" in caplog.text
 
 
 def test_a_member_of_the_owner_role_counts_as_the_owner(admin_database_url, migrated_database):
     with psycopg.connect(admin_database_url, autocommit=True) as admin:
-        admin.execute("GRANT memai_owner TO memai_app")
+        admin.execute("GRANT memcisive_owner TO memcisive_app")
         try:
             assert db.current_role().owns_tables
         finally:
-            admin.execute("REVOKE memai_owner FROM memai_app")
+            admin.execute("REVOKE memcisive_owner FROM memcisive_app")
     db.close_pools()
     assert not db.current_role().owns_tables
 
@@ -106,28 +106,28 @@ def test_a_member_of_the_owner_role_counts_as_the_owner(admin_database_url, migr
 
 def test_upgrade_restores_the_runtime_roles_access(owner_database_url, runtime, store):
     with psycopg.connect(owner_database_url, autocommit=True) as owner:
-        owner.execute("REVOKE ALL ON client_limits FROM memai_app")
+        owner.execute("REVOKE ALL ON client_limits FROM memcisive_app")
     with pytest.raises(psycopg.errors.InsufficientPrivilege):
         runtime.execute("SELECT count(*) FROM client_limits")
-    assert db.upgrade() == "memai_app"
+    assert db.upgrade() == "memcisive_app"
     assert runtime.execute("SELECT count(*) FROM client_limits").fetchone() == (0,)
 
 
 def test_one_role_needs_no_grants(monkeypatch, owner_database_url):
-    monkeypatch.setenv("MEMAI_DATABASE_URL", owner_database_url)
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", owner_database_url)
     assert db.grant_runtime_access() is None
 
 
 def test_a_missing_runtime_role_is_explained(monkeypatch, owner_database_url):
-    missing = owner_database_url.replace("memai_owner:memai_owner@", "nobody:x@")
-    monkeypatch.setenv("MEMAI_DATABASE_URL", missing)
+    missing = owner_database_url.replace("memcisive_owner:memcisive_owner@", "nobody:x@")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", missing)
     with pytest.raises(RuntimeError, match="runtime role 'nobody'.*doesn't exist"):
         db.upgrade()
 
 
 def test_db_upgrade_says_which_role_got_access(capsys):
     assert run(["db", "upgrade"]) == 0
-    assert "Runtime role 'memai_app' may read and write rows" in capsys.readouterr().out
+    assert "Runtime role 'memcisive_app' may read and write rows" in capsys.readouterr().out
 
 
 # ---- connection poolers ---------------------------------------------------------------------
@@ -137,19 +137,19 @@ def test_prepared_statements_setting(monkeypatch):
     assert config.db_prepared_statements() is True
     with db.get_pool().connection() as conn:
         assert conn.prepare_threshold == 5  # psycopg's default
-    monkeypatch.setenv("MEMAI_DB_PREPARED_STATEMENTS", "false")
+    monkeypatch.setenv("MEMCISIVE_DB_PREPARED_STATEMENTS", "false")
     assert config.db_prepared_statements() is False
     with db.get_pool().connection() as conn:  # a pool of its own
         assert conn.prepare_threshold is None
-    monkeypatch.setenv("MEMAI_DB_PREPARED_STATEMENTS", "sometimes")
-    with pytest.raises(RuntimeError, match="MEMAI_DB_PREPARED_STATEMENTS must be true or false"):
+    monkeypatch.setenv("MEMCISIVE_DB_PREPARED_STATEMENTS", "sometimes")
+    with pytest.raises(RuntimeError, match="MEMCISIVE_DB_PREPARED_STATEMENTS must be true or false"):
         config.db_prepared_statements()
 
 
-def test_memai_works_without_prepared_statements(monkeypatch, client, store):
+def test_memcisive_works_without_prepared_statements(monkeypatch, client, store):
     from conftest import add_memory, bearer, get_token
 
-    monkeypatch.setenv("MEMAI_DB_PREPARED_STATEMENTS", "false")
+    monkeypatch.setenv("MEMCISIVE_DB_PREPARED_STATEMENTS", "false")
     token = get_token(client, store.create("alice"))
     for i in range(8):  # psycopg would prepare from the 6th run on
         assert add_memory(client, token, {"content": f"m{i}"}).status_code == 201
@@ -162,7 +162,7 @@ def test_memai_works_without_prepared_statements(monkeypatch, client, store):
 def add_usage(owner_url: str, client_id: str, days_ago: int, requests: int = 1) -> None:
     with psycopg.connect(owner_url, autocommit=True) as conn:
         with conn.transaction():
-            conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+            conn.execute("SELECT set_config('memcisive.client_id', %s, true)", (client_id,))
             conn.execute(
                 "INSERT INTO client_usage (client_id, day, operation, model, requests) "
                 "VALUES (%s, (now() AT TIME ZONE 'utc')::date - %s, 'embed', 'm', %s)",

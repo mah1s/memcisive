@@ -5,8 +5,8 @@ import json
 import math
 import threading
 
-from mem_ai.embeddings import EMBEDDING_DIMENSIONS, Embedding, EmbeddingError
-from mem_ai.rerank import Ranked, Ranking, RerankError
+from memcisive.embeddings import EMBEDDING_DIMENSIONS, Embedding, EmbeddingError
+from memcisive.rerank import Ranked, Ranking, RerankError
 
 
 class FakeEmbedder:
@@ -130,7 +130,7 @@ class FakeLLM:
 
     def complete(self, system, user, max_tokens, schema=None, effort="low", thinking=False,
                  timeout=None):
-        from mem_ai.llm import Completion
+        from memcisive.llm import Completion
 
         with self._lock:
             self.calls.append({"system": system, "user": user, "max_tokens": max_tokens,

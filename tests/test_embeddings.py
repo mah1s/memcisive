@@ -1,4 +1,4 @@
-"""BedrockEmbedder, its settings and `memai bedrock check`, against a mock Bedrock.
+"""BedrockEmbedder, its settings and `memcisive bedrock check`, against a mock Bedrock.
 
 No request leaves the machine: httpx's MockTransport answers instead of AWS.
 """
@@ -8,9 +8,9 @@ import json
 import httpx2 as httpx
 import pytest
 
-from mem_ai import cli, config
-from mem_ai.cli import run
-from mem_ai.embeddings import EMBEDDING_DIMENSIONS, BedrockEmbedder, EmbeddingError, get_embedder
+from memcisive import cli, config
+from memcisive.cli import run
+from memcisive.embeddings import EMBEDDING_DIMENSIONS, BedrockEmbedder, EmbeddingError, get_embedder
 
 API_KEY = "bedrock-api-key-secret"
 MODEL = "amazon.titan-embed-text-v2:0"
@@ -185,27 +185,27 @@ def test_api_key_never_appears_in_errors():
 
 
 def test_defaults_are_us_east_1_and_titan_v2(monkeypatch):
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", API_KEY)
     with get_embedder() as e:
         assert (e.region, e.model) == ("us-east-1", "amazon.titan-embed-text-v2:0")
 
 
 def test_api_key_is_required():
-    with pytest.raises(RuntimeError, match="MEMAI_BEDROCK_API_KEY is not set"):
+    with pytest.raises(RuntimeError, match="MEMCISIVE_BEDROCK_API_KEY is not set"):
         get_embedder()
 
 
 def test_api_key_from_file(monkeypatch, tmp_path):
     key_file = tmp_path / "bedrock-key"
     key_file.write_text(API_KEY + "\n")
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY_FILE", str(key_file))
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY_FILE", str(key_file))
     assert config.get_bedrock_api_key() == API_KEY
 
 
 @pytest.mark.parametrize("region", ["stockholm", "eu-north", "EU_NORTH_1", "eu-north-1/x"])
 def test_invalid_region_is_refused(monkeypatch, region):
-    monkeypatch.setenv("MEMAI_BEDROCK_REGION", region)
-    with pytest.raises(RuntimeError, match="MEMAI_BEDROCK_REGION"):
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_REGION", region)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_BEDROCK_REGION"):
         config.get_bedrock_region()
 
 
@@ -213,18 +213,18 @@ def test_invalid_region_is_refused(monkeypatch, region):
     "model", ["cohere.embed-english-v3", "amazon.titan-embed-text-v1", "amazon.titan-embed-g1-text-02"]
 )
 def test_only_titan_v2_models_are_accepted(monkeypatch, model):
-    monkeypatch.setenv("MEMAI_EMBEDDING_MODEL", model)
+    monkeypatch.setenv("MEMCISIVE_EMBEDDING_MODEL", model)
     with pytest.raises(RuntimeError, match="Titan Text Embeddings V2"):
         config.get_embedding_model()
 
 
-# ---- memai bedrock check ------------------------------------------------------------
+# ---- memcisive bedrock check ------------------------------------------------------------
 
 
 @pytest.fixture
 def mock_bedrock(monkeypatch):
     """Make the CLI talk to a mock Bedrock answering with `handler`."""
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", API_KEY)
 
     def use(handler):
         monkeypatch.setattr(
@@ -247,9 +247,9 @@ def test_bedrock_check_explains_configuration_errors(mock_bedrock, capsys):
     mock_bedrock(bedrock_error(403, "AccessDeniedException", "Invalid API key"))
     assert run(["bedrock", "check"]) == 1
     err = capsys.readouterr().err
-    assert "Invalid API key" in err and "MEMAI_BEDROCK_API_KEY" in err
+    assert "Invalid API key" in err and "MEMCISIVE_BEDROCK_API_KEY" in err
 
 
 def test_bedrock_check_without_a_key(capsys):
     assert run(["bedrock", "check"]) == 1
-    assert "MEMAI_BEDROCK_API_KEY is not set" in capsys.readouterr().err
+    assert "MEMCISIVE_BEDROCK_API_KEY is not set" in capsys.readouterr().err

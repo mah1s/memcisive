@@ -1,4 +1,4 @@
-"""Condensed context: POST /v1/memories/context and mem_ai.memories.context."""
+"""Condensed context: POST /v1/memories/context and memcisive.memories.context."""
 
 import json
 import logging
@@ -9,9 +9,9 @@ import pytest
 
 from conftest import add_memory, bearer, get_token
 from fakes import ConceptEmbedder, FakeLLM, FakeReranker, payload_of
-from mem_ai import db
-from mem_ai.llm import Completion, LLMError
-from mem_ai.memories.context import (
+from memcisive import db
+from memcisive.llm import Completion, LLMError
+from memcisive.memories.context import (
     ANSWER_SCHEMA,
     PROMPT_MARKERS,
     REMINDER,
@@ -24,16 +24,16 @@ from mem_ai.memories.context import (
     trim,
     uncondensed,
 )
-from mem_ai.memories.models import Memory
-from mem_ai.memories.query import (
+from memcisive.memories.models import Memory
+from memcisive.memories.query import (
     QueryEmbedder,
     QueryReranker,
     get_query_embedder,
     get_query_reranker,
 )
-from mem_ai.memories.store import SearchHit
-from mem_ai.usage import usage_report
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.memories.store import SearchHit
+from memcisive.usage import usage_report
+from memcisive.worker import Worker, get_embedding_jobs
 
 
 def hit(content, created="2026-12-01"):
@@ -54,7 +54,7 @@ class NoPool:
 @pytest.fixture
 def recorded(monkeypatch):
     calls = []
-    monkeypatch.setattr("mem_ai.memories.context.record_usage_for",
+    monkeypatch.setattr("memcisive.memories.context.record_usage_for",
                         lambda pool, client_id, op, usage: calls.append((client_id, op, usage)))
     return calls
 

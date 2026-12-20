@@ -1,4 +1,4 @@
-"""AnthropicLLM (the LLM on the Anthropic API), its settings and `memai llm check`.
+"""AnthropicLLM (the LLM on the Anthropic API), its settings and `memcisive llm check`.
 
 No request leaves the machine: httpx's MockTransport answers instead of Anthropic.
 """
@@ -9,9 +9,9 @@ import logging
 import httpx2 as httpx
 import pytest
 
-from mem_ai import cli, config, llm
-from mem_ai.cli import run
-from mem_ai.llm import (
+from memcisive import cli, config, llm
+from memcisive.cli import run
+from memcisive.llm import (
     AnthropicLLM,
     LLMError,
     check_llm_settings,
@@ -19,8 +19,8 @@ from mem_ai.llm import (
     get_llm,
     get_process_llm,
 )
-from mem_ai.main import check_startup
-from mem_ai.usage import Usage
+from memcisive.main import check_startup
+from memcisive.usage import Usage
 
 API_KEY = "sk-ant-test-secret"
 MODEL = "claude-haiku-5-5"
@@ -179,49 +179,49 @@ def test_throttling_is_retried_once():
 
 
 def test_defaults_are_haiku_processed_anywhere(monkeypatch):
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", API_KEY)
     with get_llm() as c:
         assert (c.model, c.inference_geo) == ("claude-haiku-5-5", None)
 
 
 def test_api_key_is_required():
-    with pytest.raises(RuntimeError, match="MEMAI_ANTHROPIC_API_KEY is not set"):
+    with pytest.raises(RuntimeError, match="MEMCISIVE_ANTHROPIC_API_KEY is not set"):
         get_llm()
 
 
 def test_api_key_from_file(monkeypatch, tmp_path):
     key_file = tmp_path / "anthropic-api-key"
     key_file.write_text(API_KEY + "\n")
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY_FILE", str(key_file))
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY_FILE", str(key_file))
     assert config.get_anthropic_api_key() == API_KEY
 
 
 @pytest.mark.parametrize(("raw", "geo"), [("us", "us"), ("US", "us"), (" global ", "global"),
                                           ("", None)])
 def test_inference_geo_setting(monkeypatch, raw, geo):
-    monkeypatch.setenv("MEMAI_LLM_INFERENCE_GEO", raw)
+    monkeypatch.setenv("MEMCISIVE_LLM_INFERENCE_GEO", raw)
     assert config.get_llm_inference_geo() == geo
 
 
 @pytest.mark.parametrize("raw", ["usa", "eu-north-1", "anywhere"])
 def test_unknown_inference_geo_is_refused(monkeypatch, raw):
-    monkeypatch.setenv("MEMAI_LLM_INFERENCE_GEO", raw)
-    with pytest.raises(RuntimeError, match="MEMAI_LLM_INFERENCE_GEO must be one of global, us"):
+    monkeypatch.setenv("MEMCISIVE_LLM_INFERENCE_GEO", raw)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_LLM_INFERENCE_GEO must be one of global, us"):
         config.get_llm_inference_geo()
 
 
 @pytest.mark.parametrize("model", ["claude-sonnet-5-5", "claude-opus-5-5",
                                    "claude-haiku-4-5-20251001"])
 def test_other_claude_models_are_accepted(monkeypatch, model):
-    monkeypatch.setenv("MEMAI_LLM_MODEL", model)
+    monkeypatch.setenv("MEMCISIVE_LLM_MODEL", model)
     assert config.get_llm_model() == model
 
 
 @pytest.mark.parametrize("model", ["us.anthropic.claude-haiku-5-5", "gpt-5", "Claude-Haiku",
                                    "claude haiku"])
 def test_non_anthropic_api_ids_are_refused(monkeypatch, model):
-    monkeypatch.setenv("MEMAI_LLM_MODEL", model)
-    with pytest.raises(RuntimeError, match="MEMAI_LLM_MODEL"):
+    monkeypatch.setenv("MEMCISIVE_LLM_MODEL", model)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_LLM_MODEL"):
         config.get_llm_model()
 
 
@@ -230,10 +230,10 @@ def test_non_anthropic_api_ids_are_refused(monkeypatch, model):
 
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_startup_outside_development_needs_the_key(monkeypatch, env):
-    monkeypatch.setenv("MEMAI_ENV", env)
-    with pytest.raises(RuntimeError, match="MEMAI_ANTHROPIC_API_KEY is not set"):
+    monkeypatch.setenv("MEMCISIVE_ENV", env)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_ANTHROPIC_API_KEY is not set"):
         check_llm_settings()
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", API_KEY)
     check_llm_settings()
 
 
@@ -243,8 +243,8 @@ def test_development_without_a_key_warns(caplog):
     assert "will not be condensed" in caplog.text
 
 
-@pytest.mark.parametrize(("name", "value"), [("MEMAI_LLM_MODEL", "gpt-5"),
-                                             ("MEMAI_LLM_INFERENCE_GEO", "mars")])
+@pytest.mark.parametrize(("name", "value"), [("MEMCISIVE_LLM_MODEL", "gpt-5"),
+                                             ("MEMCISIVE_LLM_INFERENCE_GEO", "mars")])
 def test_invalid_llm_settings_stop_startup(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
     with pytest.raises(RuntimeError, match=name):
@@ -252,29 +252,29 @@ def test_invalid_llm_settings_stop_startup(monkeypatch, name, value):
 
 
 def test_a_key_set_twice_stops_startup(monkeypatch, tmp_path):
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", API_KEY)
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY_FILE", str(tmp_path / "key"))
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY_FILE", str(tmp_path / "key"))
     with pytest.raises(RuntimeError, match="not both"):
         check_llm_settings()
 
 
 def test_one_client_per_process(monkeypatch):
     assert get_process_llm() is None  # no key (development)
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", API_KEY)
     first = get_process_llm()
     assert first is not None and get_process_llm() is first
-    monkeypatch.setenv("MEMAI_LLM_INFERENCE_GEO", "us")
+    monkeypatch.setenv("MEMCISIVE_LLM_INFERENCE_GEO", "us")
     assert get_process_llm() is not first  # settings changed
     close_process_llms()
     assert get_process_llm() is not first
 
 
-# ---- memai llm check ------------------------------------------------------------------
+# ---- memcisive llm check ------------------------------------------------------------------
 
 
 @pytest.fixture
 def mock_anthropic(monkeypatch):
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", API_KEY)
 
     def use(handler):
         monkeypatch.setattr(cli, "get_llm",
@@ -294,7 +294,7 @@ def test_llm_check_reports_the_answer(mock_anthropic, capsys):
 
 
 def test_llm_check_shows_the_inference_geo(mock_anthropic, monkeypatch, capsys):
-    monkeypatch.setenv("MEMAI_LLM_INFERENCE_GEO", "us")
+    monkeypatch.setenv("MEMCISIVE_LLM_INFERENCE_GEO", "us")
     mock_anthropic(message())
     assert run(["llm", "check"]) == 0
     assert "geo      us" in capsys.readouterr().out
@@ -304,9 +304,9 @@ def test_llm_check_explains_key_problems(mock_anthropic, capsys):
     mock_anthropic(error(401, "invalid x-api-key"))
     assert run(["llm", "check"]) == 1
     err = capsys.readouterr().err
-    assert "HTTP 401" in err and "Check MEMAI_ANTHROPIC_API_KEY" in err
+    assert "HTTP 401" in err and "Check MEMCISIVE_ANTHROPIC_API_KEY" in err
 
 
 def test_llm_check_without_a_key(capsys):
     assert run(["llm", "check"]) == 1
-    assert "MEMAI_ANTHROPIC_API_KEY is not set" in capsys.readouterr().err
+    assert "MEMCISIVE_ANTHROPIC_API_KEY is not set" in capsys.readouterr().err

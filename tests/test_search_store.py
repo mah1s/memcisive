@@ -4,8 +4,8 @@ import psycopg
 import pytest
 
 from fakes import ConceptEmbedder
-from mem_ai.memories.store import SEARCH_CANDIDATES, get_memory_store, to_halfvec
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.memories.store import SEARCH_CANDIDATES, get_memory_store, to_halfvec
+from memcisive.worker import Worker, get_embedding_jobs
 
 MODEL = ConceptEmbedder.model
 
@@ -179,7 +179,7 @@ def test_vectors_of_other_models_are_ignored(memories, embedder, embed_all, migr
     memories.create("alice", "She loves green tea.")
     embed_all()
     with psycopg.connect(migrated_database) as conn:
-        conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+        conn.execute("SELECT set_config('memcisive.client_id', 'alice', true)")
         conn.execute("UPDATE memory_chunks SET embedding_model = 'old-model'")
 
     assert search(memories, embedder, "Which beverage?").hits == []  # no keyword match either
@@ -226,7 +226,7 @@ def test_only_the_clients_own_memories(memories, embedder, embed_all):
 def add_embedded_chunks(conn, client_id, vectors):
     """Bulk-insert one embedded single-chunk memory per vector for client_id (SQL only)."""
     with conn.transaction():
-        conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+        conn.execute("SELECT set_config('memcisive.client_id', %s, true)", (client_id,))
         conn.execute(
             """
             WITH v AS (
@@ -276,7 +276,7 @@ def test_hnsw_iterative_scan_finds_a_clients_rows_among_many_others(
         add_embedded_chunks(conn, "bob", vectors_about(embedder, "tea", 1000))
         add_embedded_chunks(conn, "alice", vectors_about(embedder, "football", 5))  # farther
         with conn.transaction(force_rollback=True):  # the DROP INDEX below is undone
-            conn.execute("SELECT set_config('memai.client_id', 'alice', true)")
+            conn.execute("SELECT set_config('memcisive.client_id', 'alice', true)")
             conn.execute("DROP INDEX memory_chunks_client_model")  # leave only HNSW
             conn.execute("SET LOCAL enable_seqscan = off")
             conn.execute("SET LOCAL enable_bitmapscan = off")

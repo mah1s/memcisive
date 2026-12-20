@@ -1,4 +1,4 @@
-"""BedrockReranker (Cohere Rerank 3.5), its settings and `memai bedrock check --rerank`.
+"""BedrockReranker (Cohere Rerank 3.5), its settings and `memcisive bedrock check --rerank`.
 
 No request leaves the machine: httpx's MockTransport answers instead of AWS.
 """
@@ -8,10 +8,10 @@ import json
 import httpx2 as httpx
 import pytest
 
-from mem_ai import cli, config, rerank
-from mem_ai.cli import run
-from mem_ai.main import check_startup
-from mem_ai.rerank import (
+from memcisive import cli, config, rerank
+from memcisive.cli import run
+from memcisive.main import check_startup
+from memcisive.rerank import (
     BedrockReranker,
     Ranked,
     RerankError,
@@ -19,7 +19,7 @@ from mem_ai.rerank import (
     get_process_reranker,
     get_reranker,
 )
-from mem_ai.usage import Usage
+from memcisive.usage import Usage
 from test_embeddings import bedrock_error
 
 API_KEY = "bedrock-api-key-secret"
@@ -162,35 +162,35 @@ def test_timeouts_are_transient():
 
 
 def test_defaults_are_cohere_rerank_3_5_in_us_east_1(monkeypatch):
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", API_KEY)
     with get_reranker() as r:
         assert (r.model, r.region) == ("cohere.rerank-v3-5:0", "us-east-1")
 
 
 @pytest.mark.parametrize("model", ["amazon.rerank-v1:0", "cohere.rerank-english-v3"])
 def test_other_rerank_models_are_refused(monkeypatch, model):
-    monkeypatch.setenv("MEMAI_RERANK_MODEL", model)
+    monkeypatch.setenv("MEMCISIVE_RERANK_MODEL", model)
     with pytest.raises(RuntimeError, match="Cohere Rerank 3.5"):
         config.get_rerank_model()
-    with pytest.raises(RuntimeError, match="MEMAI_RERANK_MODEL"):
+    with pytest.raises(RuntimeError, match="MEMCISIVE_RERANK_MODEL"):
         check_startup()
 
 
 def test_one_reranker_per_process(monkeypatch):
     assert get_process_reranker() is None  # no key (development)
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", API_KEY)
     first = get_process_reranker()
     assert first is not None and get_process_reranker() is first
     close_process_rerankers()
     assert get_process_reranker() is not first
 
 
-# ---- memai bedrock check --rerank -----------------------------------------------------
+# ---- memcisive bedrock check --rerank -----------------------------------------------------
 
 
 @pytest.fixture
 def mock_cohere(monkeypatch):
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", API_KEY)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", API_KEY)
 
     def use(handler):
         monkeypatch.setattr(cli, "get_reranker",
@@ -216,7 +216,7 @@ def test_bedrock_check_rerank_warns_about_a_wrong_order(mock_cohere, capsys):
 
 def test_bedrock_check_all_checks_both_and_fails_if_one_fails(mock_cohere, monkeypatch, capsys):
     from test_embeddings import titan_ok
-    from mem_ai import embeddings
+    from memcisive import embeddings
 
     mock_cohere(bedrock_error(403, "AccessDeniedException", "no access to this model"))
     monkeypatch.setattr(cli, "get_embedder",

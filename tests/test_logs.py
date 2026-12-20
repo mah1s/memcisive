@@ -9,12 +9,12 @@ from fastapi.testclient import TestClient
 
 from conftest import add_memory, bearer, get_token
 from fakes import FakeEmbedder, transient
-from mem_ai import config, db, logs
-from mem_ai.main import create_app
-from mem_ai.memories.query import QueryEmbedder, get_query_embedder
+from memcisive import config, db, logs
+from memcisive.main import create_app
+from memcisive.memories.query import QueryEmbedder, get_query_embedder
 
 
-def records(caplog, name="mem_ai.access"):
+def records(caplog, name="memcisive.access"):
     return [r for r in caplog.records if r.name == name]
 
 
@@ -23,21 +23,21 @@ def records(caplog, name="mem_ai.access"):
 
 def test_format_defaults_to_text_in_development_and_json_elsewhere(monkeypatch):
     assert config.get_log_format() == "text"
-    monkeypatch.setenv("MEMAI_ENV", "production")
+    monkeypatch.setenv("MEMCISIVE_ENV", "production")
     assert config.get_log_format() == "json"
-    monkeypatch.setenv("MEMAI_LOG_FORMAT", "TEXT")
+    monkeypatch.setenv("MEMCISIVE_LOG_FORMAT", "TEXT")
     assert config.get_log_format() == "text"
 
 
 def test_level_defaults_to_info(monkeypatch):
     assert config.get_log_level() == "INFO"
-    monkeypatch.setenv("MEMAI_LOG_LEVEL", "debug")
+    monkeypatch.setenv("MEMCISIVE_LOG_LEVEL", "debug")
     assert config.get_log_level() == "DEBUG"
 
 
 @pytest.mark.parametrize("name, value, message", [
-    ("MEMAI_LOG_FORMAT", "xml", "json or text"),
-    ("MEMAI_LOG_LEVEL", "LOUD", "DEBUG, INFO, WARNING, ERROR"),
+    ("MEMCISIVE_LOG_FORMAT", "xml", "json or text"),
+    ("MEMCISIVE_LOG_LEVEL", "LOUD", "DEBUG, INFO, WARNING, ERROR"),
 ])
 def test_invalid_settings_are_refused(monkeypatch, name, value, message):
     monkeypatch.setenv(name, value)
@@ -49,8 +49,8 @@ def test_invalid_settings_are_refused(monkeypatch, name, value, message):
 
 
 def make_record(message="Search of %s failed", args=("alice",), **extra):
-    record = logging.getLogger("mem_ai.test").makeRecord(
-        "mem_ai.test", logging.WARNING, "f.py", 1, message, args, None, extra=extra or None)
+    record = logging.getLogger("memcisive.test").makeRecord(
+        "memcisive.test", logging.WARNING, "f.py", 1, message, args, None, extra=extra or None)
     return record
 
 
@@ -61,7 +61,7 @@ def test_json_lines_have_time_level_logger_message_and_extras():
     finally:
         logs.request_id_var.set(None)
     assert entry.pop("time").endswith("+00:00")
-    assert entry == {"level": "WARNING", "logger": "mem_ai.test", "message": "Search of alice failed",
+    assert entry == {"level": "WARNING", "logger": "memcisive.test", "message": "Search of alice failed",
                      "request_id": "req-1", "route": "/v1/x", "status": 200}
 
 
@@ -85,17 +85,17 @@ def test_text_lines_show_the_request_id():
         line = logs.TextFormatter().format(make_record())
     finally:
         logs.request_id_var.set(None)
-    assert re.fullmatch(r"\S+ \S+ WARNING mem_ai\.test \[req-2\]: Search of alice failed", line)
+    assert re.fullmatch(r"\S+ \S+ WARNING memcisive\.test \[req-2\]: Search of alice failed", line)
 
 
 def test_configure_replaces_only_its_own_handler():
     root = logging.getLogger()
-    others = [h for h in root.handlers if not getattr(h, "memai", False)]
+    others = [h for h in root.handlers if not getattr(h, "memcisive", False)]
     logs.configure("json")
     logs.configure("text")
-    ours = [h for h in root.handlers if getattr(h, "memai", False)]
+    ours = [h for h in root.handlers if getattr(h, "memcisive", False)]
     assert len(ours) == 1 and isinstance(ours[0].formatter, logs.TextFormatter)
-    assert [h for h in root.handlers if not getattr(h, "memai", False)] == others
+    assert [h for h in root.handlers if not getattr(h, "memcisive", False)] == others
 
 
 def test_configure_quiets_per_request_library_logs():
@@ -214,7 +214,7 @@ def test_log_lines_written_during_a_request_carry_its_id(client, store, caplog):
     with caplog.at_level(logging.INFO):
         client.post("/v1/memories/search", json={"query": "tea"},
                     headers=bearer(token) | {"X-Request-ID": "search-7"})
-    [warning] = records(caplog, "mem_ai.memories.query")
+    [warning] = records(caplog, "memcisive.memories.query")
     assert warning.request_id == "search-7" and "not embedded" in warning.getMessage()
 
 
@@ -228,7 +228,7 @@ def test_unexpected_errors_are_logged_with_the_request_id(caplog):
     with TestClient(app, raise_server_exceptions=False) as client, caplog.at_level(logging.INFO):
         r = client.get("/boom", headers={"X-Request-ID": "boom-1"})
     assert r.status_code == 500
-    [error] = records(caplog, "mem_ai.errors")
+    [error] = records(caplog, "memcisive.errors")
     assert error.request_id == "boom-1" and error.exc_info
     [line] = records(caplog)
     assert (line.route, line.status, line.request_id) == ("/boom", 500, "boom-1")
@@ -240,7 +240,7 @@ def test_unexpected_errors_are_logged_with_the_request_id(caplog):
 def test_repeated_warnings_are_logged_once_a_minute_with_a_count(monkeypatch, caplog):
     now = [1000.0]
     monkeypatch.setattr(logs.time, "monotonic", lambda: now[0])
-    logger = logging.getLogger("mem_ai.test")
+    logger = logging.getLogger("memcisive.test")
     with caplog.at_level(logging.WARNING):
         for _ in range(3):
             logs.throttled(logger, logging.WARNING, "bedrock", "Bedrock failed: %s", "429")
@@ -261,7 +261,7 @@ def test_a_broken_bedrock_key_logs_once_not_per_search(client, store, caplog):
         for _ in range(5):
             embedder.fail_next(transient())
             client.post("/v1/memories/search", json={"query": "tea"}, headers=bearer(token))
-    assert len(records(caplog, "mem_ai.memories.query")) == 1
+    assert len(records(caplog, "memcisive.memories.query")) == 1
 
 
 def test_uvicorn_colour_copies_are_not_logged():

@@ -6,14 +6,14 @@
 #
 #   scripts/make-secrets.sh            # needs openssl, and docker for the signing key
 #
-# Environment: SECRETS_DIR (./secrets), MEMAI_IMAGE (memai:local, built with
-# `docker compose -f docker-compose.prod.yml build`), DB_HOST (postgres), DB_NAME (memai).
+# Environment: SECRETS_DIR (./secrets), MEMCISIVE_IMAGE (memcisive:local, built with
+# `docker compose -f docker-compose.prod.yml build`), DB_HOST (postgres), DB_NAME (memcisive).
 set -euo pipefail
 
 dir="${SECRETS_DIR:-secrets}"
-image="${MEMAI_IMAGE:-memai:local}"
+image="${MEMCISIVE_IMAGE:-memcisive:local}"
 host="${DB_HOST:-postgres}"
-db="${DB_NAME:-memai}"
+db="${DB_NAME:-memcisive}"
 
 umask 077  # files readable by their owner only while being written
 mkdir -p "$dir"
@@ -34,10 +34,10 @@ password() { openssl rand -base64 33 | tr '+/' '-_' | tr -d '\n='; }  # URL-safe
 read_file() { cat "$dir/$1"; }
 
 write postgres-password "$(password)"
-write memai-db-password "$(password)"
-write memai-app-db-password "$(password)"
-write migration-database-url "postgresql://memai:$(read_file memai-db-password)@$host:5432/$db"
-write database-url "postgresql://memai_app:$(read_file memai-app-db-password)@$host:5432/$db"
+write memcisive-db-password "$(password)"
+write memcisive-app-db-password "$(password)"
+write migration-database-url "postgresql://memcisive:$(read_file memcisive-db-password)@$host:5432/$db"
+write database-url "postgresql://memcisive_app:$(read_file memcisive-app-db-password)@$host:5432/$db"
 if [[ -e "$dir/signing-key.pem" ]]; then
     echo "kept     $dir/signing-key.pem (exists)"
 else
@@ -46,7 +46,7 @@ else
     echo "created  $dir/signing-key.pem"
 fi
 
-# The containers run as other users (memai: 10001, postgres: 999) and mount these
+# The containers run as other users (memcisive: 10001, postgres: 999) and mount these
 # files directly, so the files are readable by all; the directory (700) keeps other
 # users of this machine out.
 chmod 444 "$dir"/* 2>/dev/null || true

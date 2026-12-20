@@ -1,6 +1,6 @@
 """Migration 0004: chunk embeddings, the embedding job queue and per-client usage.
 
-SQL runs as memai's normal (non-superuser) role, so row-level security applies.
+SQL runs as memcisive's normal (non-superuser) role, so row-level security applies.
 """
 
 import psycopg
@@ -9,14 +9,14 @@ from alembic import command
 from psycopg import errors
 
 from conftest import replace_url
-from mem_ai import db
-from mem_ai.memories.store import EMBEDDING_JOBS_CHANNEL, get_memory_store
+from memcisive import db
+from memcisive.memories.store import EMBEDDING_JOBS_CHANNEL, get_memory_store
 
 MODEL = "amazon.titan-embed-text-v2:0"
 
 
 def as_client(conn: psycopg.Connection, client_id: str) -> None:
-    conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+    conn.execute("SELECT set_config('memcisive.client_id', %s, true)", (client_id,))
 
 
 def vector(*values: float) -> str:
@@ -68,7 +68,7 @@ def test_failed_create_queues_nothing(memories, conn):
 def test_workers_see_every_clients_jobs_without_acting_as_a_client(memories, conn):
     memories.create("alice", "a")
     memories.create("bob", "b")
-    # No memai.client_id set: memories are hidden, jobs are not.
+    # No memcisive.client_id set: memories are hidden, jobs are not.
     assert conn.execute("SELECT count(*) FROM memories").fetchone()[0] == 0
     assert sorted(row[1] for row in jobs(conn)) == ["alice", "bob"]
 
@@ -275,7 +275,7 @@ def test_upgrade_queues_memories_stored_before_it(empty_database, store):
 
 
 def test_upgrade_without_pgvector_explains_what_to_do(empty_database, admin_database_url):
-    with psycopg.connect(replace_url(admin_database_url, dbname="memai_empty"),
+    with psycopg.connect(replace_url(admin_database_url, dbname="memcisive_empty"),
                          autocommit=True) as conn:
         conn.execute("DROP EXTENSION vector")
     command.upgrade(db._alembic_config(), "0003")

@@ -1,4 +1,4 @@
-"""memai eval: the data set, scoring, and the live run (with a fake embedder)."""
+"""memcisive eval: the data set, scoring, and the live run (with a fake embedder)."""
 
 import json
 
@@ -6,9 +6,9 @@ import psycopg
 import pytest
 
 from fakes import ConceptEmbedder, configuration, rejected
-from mem_ai import cli
-from mem_ai.cli import run
-from mem_ai.evals.search import (
+from memcisive import cli
+from memcisive.cli import run
+from memcisive.evals.search import (
     CLIENT_PREFIX,
     EvalQuery,
     QueryResult,
@@ -20,9 +20,9 @@ from mem_ai.evals.search import (
     score,
     scores,
 )
-from mem_ai.memories.jobs import EmbeddingJobs
-from mem_ai.memories.store import get_memory_store
-from mem_ai import db
+from memcisive.memories.jobs import EmbeddingJobs
+from memcisive.memories.store import get_memory_store
+from memcisive import db
 
 SMALL_SET = {
     "memories": {
@@ -120,9 +120,9 @@ def test_score_of_nothing():
 
 def eval_clients(database_url) -> tuple[list[str], list[str]]:
     with psycopg.connect(database_url) as conn:
-        live = [r[0] for r in conn.execute("SELECT id FROM clients WHERE id LIKE 'memai-eval-%'")]
+        live = [r[0] for r in conn.execute("SELECT id FROM clients WHERE id LIKE 'memcisive-eval-%'")]
         deleted = [r[0] for r in conn.execute(
-            "SELECT id FROM deleted_clients WHERE id LIKE 'memai-eval-%'")]
+            "SELECT id FROM deleted_clients WHERE id LIKE 'memcisive-eval-%'")]
     return live, deleted
 
 
@@ -174,7 +174,7 @@ def test_rejected_memory_stops_the_run_and_cleans_up(migrated_database, tmp_path
 
 
 def test_refused_key_stops_the_run(migrated_database, tmp_path):
-    with pytest.raises(RuntimeError, match="memai bedrock check"):
+    with pytest.raises(RuntimeError, match="memcisive bedrock check"):
         run_search_eval(read_eval_set(write_set(tmp_path)), ConceptEmbedder(configuration()))
     assert eval_clients(migrated_database)[0] == []
 
@@ -184,7 +184,7 @@ def test_limit_is_checked(tmp_path):
         run_search_eval(read_eval_set(write_set(tmp_path)), ConceptEmbedder(), limit=0)
 
 
-# ---- memai eval ---------------------------------------------------------------------
+# ---- memcisive eval ---------------------------------------------------------------------
 
 
 class FakeBedrock(ConceptEmbedder):
@@ -214,14 +214,14 @@ def test_eval_command_reports_scores_and_misses(monkeypatch, tmp_path, capsys):
 
 def test_eval_command_without_a_key_fails_clearly(tmp_path, capsys):
     assert run(["eval", "--set", write_set(tmp_path)]) == 1
-    assert "MEMAI_BEDROCK_API_KEY is not set" in capsys.readouterr().err
+    assert "MEMCISIVE_BEDROCK_API_KEY is not set" in capsys.readouterr().err
 
 
 def test_eval_command_checks_bedrock_before_storing(monkeypatch, migrated_database, tmp_path,
                                                     capsys):
     monkeypatch.setattr(cli, "get_embedder", lambda: FakeBedrock(configuration()))
     assert run(["eval", "--set", write_set(tmp_path)]) == 1
-    assert "memai bedrock check" in capsys.readouterr().err
+    assert "memcisive bedrock check" in capsys.readouterr().err
     assert eval_clients(migrated_database) == ([], [])  # nothing was created
 
 

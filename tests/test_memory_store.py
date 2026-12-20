@@ -7,8 +7,8 @@ from uuid import uuid4
 import pytest
 from conftest import add_memory, get_token
 
-from mem_ai.memories.models import MAX_METADATA_BYTES, MAX_METADATA_DEPTH
-from mem_ai.memories.store import (
+from memcisive.memories.models import MAX_METADATA_BYTES, MAX_METADATA_DEPTH
+from memcisive.memories.store import (
     IdempotencyConflict,
     UnknownClient,
     content_hash,

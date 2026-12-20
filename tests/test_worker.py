@@ -8,11 +8,11 @@ import psycopg
 import pytest
 
 from fakes import FakeEmbedder, configuration, rejected, transient, vector_for
-from mem_ai.cli import run
-from mem_ai.memories import jobs as jobs_module
-from mem_ai.memories.jobs import MAX_ATTEMPTS, EmbeddingJobs, retry_delay
-from mem_ai.memories.store import get_memory_store
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.cli import run
+from memcisive.memories import jobs as jobs_module
+from memcisive.memories.jobs import MAX_ATTEMPTS, EmbeddingJobs, retry_delay
+from memcisive.memories.store import get_memory_store
+from memcisive.worker import Worker, get_embedding_jobs
 
 LONG_TEXT = "\n\n".join(f"Paragraph {i}. " + "word " * 300 for i in range(4))  # 4 chunks
 
@@ -42,7 +42,7 @@ def sql(migrated_database):
 
 def as_client(sql, client_id, query, params=()):
     with sql.transaction():
-        sql.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+        sql.execute("SELECT set_config('memcisive.client_id', %s, true)", (client_id,))
         return sql.execute(query, params).fetchall()
 
 
@@ -367,7 +367,7 @@ def test_running_worker_handles_many_memories(memories, running_worker):
 def test_running_worker_wakes_when_a_retry_is_due(memories, running_worker, embedder, sql,
                                                   monkeypatch):
     monkeypatch.setattr(jobs_module, "retry_delay", lambda attempt: timedelta(seconds=1))
-    monkeypatch.setattr("mem_ai.worker.retry_delay", lambda attempt: timedelta(seconds=1))
+    monkeypatch.setattr("memcisive.worker.retry_delay", lambda attempt: timedelta(seconds=1))
     embedder.fail_next(transient())
     memory = memories.create("alice", "tea").memory
     assert wait_for(lambda: memories.get("alice", memory.id).status == "ready")
@@ -390,16 +390,16 @@ def test_stop_finishes_quickly_when_idle(worker):
 
 def test_worker_command_needs_bedrock_settings(capsys):
     assert run(["worker"]) == 1
-    assert "MEMAI_BEDROCK_API_KEY is not set" in capsys.readouterr().err
+    assert "MEMCISIVE_BEDROCK_API_KEY is not set" in capsys.readouterr().err
 
 
 def test_worker_command_rejects_bad_concurrency(monkeypatch, capsys):
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "k")
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", "k")
     assert run(["worker", "--concurrency", "0"]) == 1
     assert "between 1 and 32" in capsys.readouterr().err
-    monkeypatch.setenv("MEMAI_WORKER_CONCURRENCY", "x")
+    monkeypatch.setenv("MEMCISIVE_WORKER_CONCURRENCY", "x")
     assert run(["worker"]) == 1
-    assert "MEMAI_WORKER_CONCURRENCY" in capsys.readouterr().err
+    assert "MEMCISIVE_WORKER_CONCURRENCY" in capsys.readouterr().err
 
 
 # ---- reusing vectors ----------------------------------------------------------------

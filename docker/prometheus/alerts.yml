@@ -1,77 +1,77 @@
-# memai alert rules (docs/guide.md: Metrics). Prometheus evaluates them and shows them at
+# memcisive alert rules (docs/guide.md: Metrics). Prometheus evaluates them and shows them at
 # http://127.0.0.1:9090/alerts; to be notified, add an Alertmanager.
 
 groups:
-  - name: memai
+  - name: memcisive
     rules:
-      - alert: MemaiDown
-        expr: up{job=~"memai-.*"} == 0
+      - alert: MemcisiveDown
+        expr: up{job=~"memcisive-.*"} == 0
         for: 2m
         annotations:
           summary: "{{ $labels.job }} at {{ $labels.instance }} can't be scraped: is it running?"
 
-      - alert: MemaiEmbeddingBacklog
-        expr: max(memai_embedding_queue_oldest_unclaimed_seconds) > 300
+      - alert: MemcisiveEmbeddingBacklog
+        expr: max(memcisive_embedding_queue_oldest_unclaimed_seconds) > 300
         for: 5m
         annotations:
           summary: "Memories have waited over 5 minutes for embedding: is a worker running?"
 
-      - alert: MemaiQueueUnreadable
-        expr: max(memai_embedding_queue_up) == 0
+      - alert: MemcisiveQueueUnreadable
+        expr: max(memcisive_embedding_queue_up) == 0
         for: 5m
         annotations:
           summary: "The embedding queue can't be read from the database."
 
-      - alert: MemaiWorkerPaused
-        expr: max(memai_worker_paused) == 1
+      - alert: MemcisiveWorkerPaused
+        expr: max(memcisive_worker_paused) == 1
         for: 5m
         annotations:
           summary: "A worker is paused: Bedrock refuses its key or model access."
 
-      - alert: MemaiOutsideServiceRefusesKey
-        expr: sum by (service) (rate(memai_outside_call_duration_seconds_count{outcome="configuration"}[5m])) > 0
+      - alert: MemcisiveOutsideServiceRefusesKey
+        expr: sum by (service) (rate(memcisive_outside_call_duration_seconds_count{outcome="configuration"}[5m])) > 0
         for: 5m
         annotations:
-          summary: "{{ $labels.service }} refuses memai's key or model: expired key or lost access?"
+          summary: "{{ $labels.service }} refuses memcisive's key or model: expired key or lost access?"
 
-      - alert: MemaiBreakerOpen
-        expr: max by (service) (memai_breaker_state) >= 1
+      - alert: MemcisiveBreakerOpen
+        expr: max by (service) (memcisive_breaker_state) >= 1
         for: 5m
         annotations:
           summary: "{{ $labels.service }} keeps failing; requests are answered with fallbacks."
 
-      - alert: MemaiContextsDegraded
+      - alert: MemcisiveContextsDegraded
         expr: >
-          sum(rate(memai_contexts_total{outcome="uncondensed"}[10m]))
-            / sum(rate(memai_contexts_total[10m])) > 0.2
+          sum(rate(memcisive_contexts_total{outcome="uncondensed"}[10m]))
+            / sum(rate(memcisive_contexts_total[10m])) > 0.2
         for: 10m
         annotations:
           summary: "Over 20% of contexts weren't condensed (LLM failing, slow or throttled)."
 
-      - alert: MemaiSearchDegraded
+      - alert: MemcisiveSearchDegraded
         expr: >
-          sum(rate(memai_searches_total{mode="keyword"}[10m])) + sum(rate(memai_searches_total{rerank="fallback"}[10m]))
-            > 0.2 * sum(rate(memai_searches_total[10m]))
+          sum(rate(memcisive_searches_total{mode="keyword"}[10m])) + sum(rate(memcisive_searches_total{rerank="fallback"}[10m]))
+            > 0.2 * sum(rate(memcisive_searches_total[10m]))
         for: 10m
         annotations:
           summary: "Many searches fall back to keywords or search order (Bedrock failing or throttled)."
 
-      - alert: MemaiServerErrors
+      - alert: MemcisiveServerErrors
         expr: >
-          sum(rate(memai_http_requests_total{status=~"5.."}[5m]))
-            / sum(rate(memai_http_requests_total[5m])) > 0.05
+          sum(rate(memcisive_http_requests_total{status=~"5.."}[5m]))
+            / sum(rate(memcisive_http_requests_total[5m])) > 0.05
         for: 5m
         annotations:
           summary: "Over 5% of API requests fail with a 5xx status."
 
-      - alert: MemaiDatabasePoolWaiting
-        expr: max(memai_db_pool_requests_waiting) > 0
+      - alert: MemcisiveDatabasePoolWaiting
+        expr: max(memcisive_db_pool_requests_waiting) > 0
         for: 10m
         annotations:
           summary: "Requests keep waiting for a database connection: pool too small for the load?"
 
-      - alert: MemaiClientsRefused
-        expr: sum(rate(memai_rate_limited_total[5m])) + sum(rate(memai_quota_exceeded_total[5m])) > 0
+      - alert: MemcisiveClientsRefused
+        expr: sum(rate(memcisive_rate_limited_total[5m])) + sum(rate(memcisive_quota_exceeded_total[5m])) > 0
         for: 30m
         annotations:
           summary: "Clients have been refused by rate limits or quotas for 30 minutes."

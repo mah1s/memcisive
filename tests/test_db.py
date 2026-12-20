@@ -8,9 +8,9 @@ import pytest
 from conftest import add_memory, bearer, get_token
 from fastapi.testclient import TestClient
 
-from mem_ai import db
-from mem_ai.auth.clients import hash_key
-from mem_ai.main import check_startup, create_app
+from memcisive import db
+from memcisive.auth.clients import hash_key
+from memcisive.main import check_startup, create_app
 
 
 # ---- migrations -------------------------------------------------------------------
@@ -25,7 +25,7 @@ def test_unmigrated_database_is_detected_and_upgradable(empty_database, store):
     assert db.current_revision() is None
     with pytest.raises(RuntimeError, match="never migrated"):
         db.check_schema()
-    with pytest.raises(RuntimeError, match="memai db upgrade"):
+    with pytest.raises(RuntimeError, match="memcisive db upgrade"):
         check_startup()
 
     db.upgrade()
@@ -38,31 +38,31 @@ def test_unmigrated_database_is_detected_and_upgradable(empty_database, store):
 # ---- database role ----------------------------------------------------------------
 
 
-def test_memai_connects_as_a_normal_role(monkeypatch, store):
+def test_memcisive_connects_as_a_normal_role(monkeypatch, store):
     role = db.current_role()
     assert not role.superuser and not role.bypass_rls
     assert db.role_problem(role) is None
-    monkeypatch.setenv("MEMAI_ENV", "production")
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")  # search needs it in production
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", "anthropic-key")  # and condensing
+    monkeypatch.setenv("MEMCISIVE_ENV", "production")
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", "api-server-key")  # search needs it in production
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", "anthropic-key")  # and condensing
     store.create("agent")
     check_startup()  # no error
 
 
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_superuser_is_refused_outside_development(admin_database_url, monkeypatch, env):
-    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
-    monkeypatch.setenv("MEMAI_ENV", env)
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", admin_database_url)
+    monkeypatch.setenv("MEMCISIVE_ENV", env)
     with pytest.raises(RuntimeError, match="which is a superuser"):
         check_startup()
 
 
 def test_superuser_only_warns_in_development(admin_database_url, monkeypatch, caplog, store):
     store.create("agent")
-    monkeypatch.setenv("MEMAI_DATABASE_URL", admin_database_url)
-    check_startup()  # MEMAI_ENV=development: starts anyway
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", admin_database_url)
+    check_startup()  # MEMCISIVE_ENV=development: starts anyway
     assert "which is a superuser" in caplog.text
-    assert "MEMAI_ENV=development" in caplog.text
+    assert "MEMCISIVE_ENV=development" in caplog.text
 
 
 def test_bypass_rls_role_is_a_problem():
@@ -71,10 +71,10 @@ def test_bypass_rls_role_is_a_problem():
 
 
 def test_database_url_validation(monkeypatch):
-    monkeypatch.delenv("MEMAI_DATABASE_URL")
-    with pytest.raises(RuntimeError, match="MEMAI_DATABASE_URL is not set"):
+    monkeypatch.delenv("MEMCISIVE_DATABASE_URL")
+    with pytest.raises(RuntimeError, match="MEMCISIVE_DATABASE_URL is not set"):
         db.get_pool()
-    monkeypatch.setenv("MEMAI_DATABASE_URL", "mysql://nope")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", "mysql://nope")
     with pytest.raises(RuntimeError, match="must start with postgresql://"):
         db.get_pool()
 
@@ -82,16 +82,16 @@ def test_database_url_validation(monkeypatch):
 def test_database_url_from_file(migrated_database, monkeypatch, tmp_path, store):
     path = tmp_path / "db-url"
     path.write_text(migrated_database + "\n")
-    monkeypatch.delenv("MEMAI_DATABASE_URL")
-    monkeypatch.setenv("MEMAI_DATABASE_URL_FILE", str(path))
+    monkeypatch.delenv("MEMCISIVE_DATABASE_URL")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL_FILE", str(path))
     store.create("agent")
     assert store.get("agent").id == "agent"
 
 
 @pytest.mark.parametrize("value", ["0", "101", "many"])
 def test_invalid_pool_size(monkeypatch, value):
-    monkeypatch.setenv("MEMAI_DB_POOL_SIZE", value)
-    with pytest.raises(RuntimeError, match="MEMAI_DB_POOL_SIZE"):
+    monkeypatch.setenv("MEMCISIVE_DB_POOL_SIZE", value)
+    with pytest.raises(RuntimeError, match="MEMCISIVE_DB_POOL_SIZE"):
         db.get_pool()
 
 
@@ -199,7 +199,7 @@ def test_parallel_rotation_and_revocation_leave_exactly_one_valid_key(store):
 @pytest.fixture
 def unreachable_database(monkeypatch):
     # Port 1 on localhost: connection refused immediately.
-    monkeypatch.setenv("MEMAI_DATABASE_URL", "postgresql://memai:memai@127.0.0.1:1/memai")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", "postgresql://memcisive:memcisive@127.0.0.1:1/memcisive")
     monkeypatch.setattr(db, "POOL_TIMEOUT_SECONDS", 1)
 
 
@@ -216,7 +216,7 @@ def test_ready_ok_when_database_is_up(client):
 
 def test_requests_get_503_when_database_is_down(store, unreachable_database):
     client = TestClient(create_app())
-    r = client.post("/v1/auth/token", headers=bearer("memai_whatever"))
+    r = client.post("/v1/auth/token", headers=bearer("memcisive_whatever"))
     assert r.status_code == 503
     assert r.json()["error"] == "service_unavailable"
     assert r.headers["retry-after"] == "5"
@@ -225,7 +225,7 @@ def test_requests_get_503_when_database_is_down(store, unreachable_database):
 def test_tokens_are_verified_while_database_is_down(client, store, monkeypatch):
     """Stateless mode: verifying a token needs no database, only storing the memory does."""
     token = get_token(client, store.create("agent"))
-    monkeypatch.setenv("MEMAI_DATABASE_URL", "postgresql://memai:memai@127.0.0.1:1/memai")
+    monkeypatch.setenv("MEMCISIVE_DATABASE_URL", "postgresql://memcisive:memcisive@127.0.0.1:1/memcisive")
     monkeypatch.setattr(db, "POOL_TIMEOUT_SECONDS", 1)
     # A bad token is still rejected as such (401, not 503)...
     assert add_memory(client, token + "x").status_code == 401

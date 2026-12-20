@@ -6,11 +6,11 @@ import httpx2 as httpx
 import psycopg
 import pytest
 
-from mem_ai import db
-from mem_ai.embeddings import EMBEDDING_DIMENSIONS, QUERY_TIMEOUT, BedrockEmbedder
-from mem_ai.main import check_startup
-from mem_ai.memories import query
-from mem_ai.memories.query import QueryEmbedder, check_query_embedding, get_query_embedder
+from memcisive import db
+from memcisive.embeddings import EMBEDDING_DIMENSIONS, QUERY_TIMEOUT, BedrockEmbedder
+from memcisive.main import check_startup
+from memcisive.memories import query
+from memcisive.memories.query import QueryEmbedder, check_query_embedding, get_query_embedder
 
 MODEL = "amazon.titan-embed-text-v2:0"
 VECTOR = [0.5] * EMBEDDING_DIMENSIONS
@@ -32,7 +32,7 @@ def query_embedder(handler) -> QueryEmbedder:
 
 def search_usage(migrated_database, client_id):
     with psycopg.connect(migrated_database) as conn:
-        conn.execute("SELECT set_config('memai.client_id', %s, true)", (client_id,))
+        conn.execute("SELECT set_config('memcisive.client_id', %s, true)", (client_id,))
         return conn.execute(
             "SELECT operation, model, requests, input_tokens FROM client_usage"
         ).fetchall()
@@ -65,7 +65,7 @@ def test_returns_the_vector_and_records_search_usage(clients, migrated_database)
 def test_bedrock_failure_means_keyword_search(clients, migrated_database, caplog,
                                                status, error_type, level):
     embedder = query_embedder(bedrock(status, error_type=error_type))
-    with caplog.at_level(logging.WARNING, logger="mem_ai.memories.query"):
+    with caplog.at_level(logging.WARNING, logger="memcisive.memories.query"):
         assert embedder.embed("alice", "tea") is None
     assert search_usage(migrated_database, "alice") == []  # nothing billed
     [record] = caplog.records
@@ -99,7 +99,7 @@ def test_no_key_means_no_query_embedder():
 
 
 def test_one_embedder_per_process(monkeypatch):
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", "api-server-key")
     first, second = get_query_embedder(), get_query_embedder()
     assert first._embedder is second._embedder
     assert first.model == MODEL
@@ -115,11 +115,11 @@ def test_one_embedder_per_process(monkeypatch):
 @pytest.mark.parametrize("env", ["production", "staging"])
 def test_api_server_needs_a_bedrock_key_outside_development(monkeypatch, store, env):
     store.create("agent")
-    monkeypatch.setenv("MEMAI_ENV", env)
-    monkeypatch.setenv("MEMAI_ANTHROPIC_API_KEY", "anthropic-key")  # condensing needs one too
+    monkeypatch.setenv("MEMCISIVE_ENV", env)
+    monkeypatch.setenv("MEMCISIVE_ANTHROPIC_API_KEY", "anthropic-key")  # condensing needs one too
     with pytest.raises(RuntimeError, match="separate from the workers'"):
         check_startup()
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "api-server-key")
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", "api-server-key")
     check_startup()
 
 
@@ -130,20 +130,20 @@ def test_development_without_a_key_warns(caplog):
 
 
 def test_invalid_bedrock_settings_stop_startup_even_in_development(monkeypatch):
-    monkeypatch.setenv("MEMAI_BEDROCK_REGION", "stockholm")
-    with pytest.raises(RuntimeError, match="MEMAI_BEDROCK_REGION"):
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_REGION", "stockholm")
+    with pytest.raises(RuntimeError, match="MEMCISIVE_BEDROCK_REGION"):
         check_query_embedding()
 
 
 @pytest.mark.parametrize("env", ["development", "production"])
 def test_a_broken_key_setting_is_an_error_not_keyword_search(monkeypatch, tmp_path, env):
-    monkeypatch.setenv("MEMAI_ENV", env)
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY", "a")
-    monkeypatch.setenv("MEMAI_BEDROCK_API_KEY_FILE", str(tmp_path / "key"))
+    monkeypatch.setenv("MEMCISIVE_ENV", env)
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY", "a")
+    monkeypatch.setenv("MEMCISIVE_BEDROCK_API_KEY_FILE", str(tmp_path / "key"))
     with pytest.raises(RuntimeError, match="not both"):
         check_query_embedding()
 
-    monkeypatch.delenv("MEMAI_BEDROCK_API_KEY")  # only the file, which doesn't exist
+    monkeypatch.delenv("MEMCISIVE_BEDROCK_API_KEY")  # only the file, which doesn't exist
     with pytest.raises(RuntimeError, match="Could not read"):
         check_query_embedding()
     with pytest.raises(RuntimeError, match="Could not read"):

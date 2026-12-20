@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Restore drill for the Docker Compose setup: back up the memai database, restore
+# Restore drill for the Docker Compose setup: back up the memcisive database, restore
 # the backup into a scratch database on the same server, and check that the copy is
 # complete: same schema version, same row counts, row-level security still forced,
 # the runtime role's access intact. The scratch database is dropped afterwards; the
@@ -8,14 +8,14 @@
 #   scripts/restore-drill.sh                      # uses ./docker-compose.yml
 #   scripts/restore-drill.sh -p NAME -f FILE      # any docker compose options
 #
-# Environment: MEMAI_DB_NAME (memai), MEMAI_DB_USER (memai, the owner),
-# MEMAI_DB_APP_USER (memai_app, the runtime role), POSTGRES_USER (postgres).
+# Environment: MEMCISIVE_DB_NAME (memcisive), MEMCISIVE_DB_USER (memcisive, the owner),
+# MEMCISIVE_DB_APP_USER (memcisive_app, the runtime role), POSTGRES_USER (postgres).
 # A real drill also restores onto another server; see docs/guide.md: Backups.
 set -euo pipefail
 
-DB="${MEMAI_DB_NAME:-memai}"
-OWNER="${MEMAI_DB_USER:-memai}"
-APP="${MEMAI_DB_APP_USER:-memai_app}"
+DB="${MEMCISIVE_DB_NAME:-memcisive}"
+OWNER="${MEMCISIVE_DB_USER:-memcisive}"
+APP="${MEMCISIVE_DB_APP_USER:-memcisive_app}"
 SUPER="${POSTGRES_USER:-postgres}"
 SCRATCH="${DB}_restore_drill"
 compose=(docker compose "$@")
@@ -24,7 +24,7 @@ psql_in() {  # psql_in DATABASE SQL: one value per line, no headers
     "${compose[@]}" exec -T postgres psql -U "$SUPER" -d "$1" -v ON_ERROR_STOP=1 -qAt -c "$2"
 }
 
-dump="$(mktemp "${TMPDIR:-/tmp}/memai-drill.XXXXXX")"
+dump="$(mktemp "${TMPDIR:-/tmp}/memcisive-drill.XXXXXX")"
 trap 'rm -f "$dump"; psql_in postgres "DROP DATABASE IF EXISTS \"$SCRATCH\"" >/dev/null 2>&1 || true' EXIT
 
 echo "1. Backing up $DB (pg_dump as $SUPER, custom format)..."

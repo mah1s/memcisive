@@ -1,14 +1,14 @@
-"""Context evaluation: mem_ai.evals.context and `memai eval --context`."""
+"""Context evaluation: memcisive.evals.context and `memcisive eval --context`."""
 
 import json
 
 import pytest
 
 from fakes import ConceptEmbedder, FakeLLM, FakeReranker
-from mem_ai import cli
-from mem_ai.cli import run
-from mem_ai.evals import context as eval_context
-from mem_ai.evals.context import (
+from memcisive import cli
+from memcisive.cli import run
+from memcisive.evals import context as eval_context
+from memcisive.evals.context import (
     ContextQuery,
     EvalStopped,
     PatientLLM,
@@ -18,8 +18,8 @@ from mem_ai.evals.context import (
     run_context_eval,
     scores,
 )
-from mem_ai.llm import LLMError
-from mem_ai.memories.context import clean
+from memcisive.llm import LLMError
+from memcisive.memories.context import clean
 from test_eval import eval_clients
 from test_search_rerank import Managed
 
@@ -215,7 +215,7 @@ def test_command_checks_the_llm_first(fake_clients, migrated_database, capsys):
     fake_clients(FakeLLM(LLMError("configuration", "Anthropic API error (HTTP 401): bad", 401)))
     assert run(["eval", "--context"]) == 1
     err = capsys.readouterr().err
-    assert "HTTP 401" in err and "memai llm check" in err
+    assert "HTTP 401" in err and "memcisive llm check" in err
     assert eval_clients(migrated_database) == ([], [])  # nothing was stored
 
 

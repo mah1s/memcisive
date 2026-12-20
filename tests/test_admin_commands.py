@@ -1,4 +1,4 @@
-"""memai reembed, memai usage and the queue in memai db status."""
+"""memcisive reembed, memcisive usage and the queue in memcisive db status."""
 
 from datetime import UTC, datetime
 
@@ -6,10 +6,10 @@ import psycopg
 import pytest
 
 from fakes import FakeEmbedder, rejected
-from mem_ai.cli import run
-from mem_ai.config import DEFAULT_EMBEDDING_MODEL
-from mem_ai.memories.store import get_memory_store
-from mem_ai.worker import Worker, get_embedding_jobs
+from memcisive.cli import run
+from memcisive.config import DEFAULT_EMBEDDING_MODEL
+from memcisive.memories.store import get_memory_store
+from memcisive.worker import Worker, get_embedding_jobs
 
 
 class Fresh:
@@ -189,8 +189,8 @@ def test_db_status_shows_the_queue(memories, worker, embedder, capsys):
     assert run(["db", "status"]) == 0
     out = capsys.readouterr().out
     assert "queue    1 waiting (1 due now), 1 failed; oldest unclaimed" in out
-    assert "memai reembed --failed" in out
-    assert "Is `memai worker` running?" not in out
+    assert "memcisive reembed --failed" in out
+    assert "Is `memcisive worker` running?" not in out
 
 
 def test_db_status_warns_when_no_worker_seems_to_run(memories, sql, capsys):
@@ -199,7 +199,7 @@ def test_db_status_warns_when_no_worker_seems_to_run(memories, sql, capsys):
     run(["db", "status"])
     out = capsys.readouterr().out
     assert "oldest unclaimed 10 min" in out
-    assert "Is `memai worker` running?" in out
+    assert "Is `memcisive worker` running?" in out
 
 
 def test_db_status_with_an_empty_queue(memories, capsys):
