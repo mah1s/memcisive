@@ -242,6 +242,17 @@ def test_condensing_token_quota(api, tokens):
     assert metric("memai_quota_exceeded_total", quota="condense_tokens_per_month") == before + 1
 
 
+def test_condensing_quota_holds_while_usage_is_cached(api, tokens, monkeypatch):
+    """Found live: the second /context within a minute passed on the cached usage."""
+    monkeypatch.setattr(limits, "CACHE_SECONDS", 60.0)
+    LimitStore(db.get_pool()).set("alice", condense_tokens_per_month=1)  # before it's cached
+    add_memory(api, tokens["alice"], {"content": "She drinks green tea."})
+    embed_all(api)
+    assert context(api, tokens["alice"]).status_code == 200
+    r = context(api, tokens["alice"])
+    assert r.status_code == 429 and r.json()["details"]["quota"] == "condense_tokens_per_month"
+
+
 @pytest.mark.parametrize("now, seconds", [
     (datetime(2026, 12, 31, 23, 59, 0, tzinfo=UTC), 60),
     (datetime(2027, 2, 1, 0, 0, 0, tzinfo=UTC), 28 * 86400),

@@ -11,8 +11,10 @@ Quotas (off unless set for a client): stored memories (checked when adding one),
 embedding tokens per calendar month (UTC; checked when adding a memory) and LLM
 tokens for condensing per month (checked at /context). Usage is read from the
 database and cached CACHE_SECONDS per client, so a client can go a little over
-before requests are refused (each server counts the memories it accepts against
-its cached figure, so only other servers' adds can overshoot). Over: 429
+before requests are refused. Each server adds the memories it accepts and the
+condensing tokens it uses to its cached figures, so those quotas hold within a
+server; other servers' use, and embedding tokens (recorded by workers), show up
+at the next read. Over: 429
 quota_exceeded, with Retry-After until the next month for monthly quotas.
 
 Overrides per client (table client_limits, `memai set-limits`) are read with the
@@ -187,13 +189,16 @@ class LimitCache:
         return self._cached(self._used, client_id,
                             lambda: LimitStore(db.get_pool()).used(client_id), None)
 
-    def count_memory(self, client_id: str) -> None:
-        """Count a memory being added against the cached figure, so the stored-memory
-        quota holds between reads (within this server; others catch up on their next read)."""
+    def count(self, client_id: str, memories: int = 0, condense_tokens: int = 0) -> None:
+        """Add this server's own use to the cached figures, so quotas hold between reads
+        (within this server; others catch up on their next read)."""
         with self._lock:
             hit = self._used.get(client_id)
             if hit:
-                self._used[client_id] = (hit[0], replace(hit[1], memories=hit[1].memories + 1))
+                used = hit[1]
+                self._used[client_id] = (hit[0], replace(
+                    used, memories=used.memories + memories,
+                    condense_tokens=used.condense_tokens + condense_tokens))
 
     def _cached(self, cache, client_id, read, fallback):
         now = time.monotonic()
@@ -261,7 +266,7 @@ def enforce_memory_quotas(client: Client = Depends(require_client)) -> None:
     _check_quota(client.id, "max_memories", lambda u: u.memories, "stored memories")
     _check_quota(client.id, "embed_tokens_per_month", lambda u: u.embed_tokens,
                  "embedding tokens this month")
-    limit_cache.count_memory(client.id)
+    limit_cache.count(client.id, memories=1)
 
 
 def _check_quota(client_id: str, name: str, amount, what: str) -> None:

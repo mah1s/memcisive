@@ -271,7 +271,7 @@ Each client has **rate limits**, on by default, and optional **quotas**, so one 
 | Embedding tokens per month | Adding a memory | 1st of the month, 00:00 UTC |
 | LLM tokens for condensing per month (input + output) | `/v1/memories/context` | 1st of the month, 00:00 UTC |
 
-Over a quota: `429 quota_exceeded`. Reading, searching and deleting still work. Usage is the figure `memai usage` shows; each API server reads it at most once a minute, so a client can go slightly over a monthly quota before being refused.
+Over a quota: `429 quota_exceeded`. Reading, searching and deleting still work. Usage is the figure `memai usage` shows. Each API server reads it at most once a minute and adds the memories and condensing tokens it handles itself, so those quotas hold on one server; with several servers, or for embedding tokens (counted by workers), a client can go slightly over before being refused.
 
 Set limits per client with `memai set-limits`:
 

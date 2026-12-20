@@ -46,6 +46,7 @@ from psycopg_pool import ConnectionPool
 
 from mem_ai import db
 from mem_ai.breaker import breaker_for
+from mem_ai.limits import limit_cache
 from mem_ai.llm import LLM, LLMError, get_process_llm
 from mem_ai.logs import throttled
 from mem_ai.memories.query import record_usage_for
@@ -167,7 +168,9 @@ class Condenser:
             raise
         breaker.record(None)  # it answered; whether the answer is usable is checked below
 
-        record_usage_for(self._pool, client_id, "condense", completion.usage(self.model))
+        usage = completion.usage(self.model)
+        record_usage_for(self._pool, client_id, "condense", usage)
+        limit_cache.count(client_id, condense_tokens=usage.input_tokens + usage.output_tokens)
         if completion.stop_reason != "end_turn":  # refusal, cut off (JSON incomplete), ...
             logger.warning("Memories of %s not condensed: the LLM stopped with %s",
                            client_id, completion.stop_reason)
