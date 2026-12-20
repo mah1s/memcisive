@@ -27,6 +27,8 @@ from psycopg_pool import ConnectionPool
 
 from mem_ai import config, db
 from mem_ai.embeddings import QUERY_TIMEOUT, BedrockEmbedder, Embedder, EmbeddingError, get_embedder
+from mem_ai.breaker import breaker_for
+from mem_ai.logs import throttled
 from mem_ai.memories.store import SearchHit
 from mem_ai.rerank import Ranking, Reranker, RerankError, get_process_reranker
 from mem_ai.usage import Usage, record_usage
@@ -46,12 +48,22 @@ class QueryEmbedder:
 
     def embed(self, client_id: str, text: str) -> list[float] | None:
         """The query's vector, or None if Bedrock couldn't provide one (use keyword search)."""
+        breaker = breaker_for("bedrock_embed")
+        if not breaker.allow():
+            return None
         try:
             embedding = self._embedder.embed(text)
         except EmbeddingError as exc:
-            log = logger.error if exc.kind == "configuration" else logger.warning
-            log("Search query of %s not embedded, using keyword search only: %s", client_id, exc)
+            breaker.record(exc.kind)
+            throttled(logger, logging.ERROR if exc.kind == "configuration" else logging.WARNING,
+                      f"query-embedding-{exc.kind}",
+                      "Search query of %s not embedded, using keyword search only: %s",
+                      client_id, exc)
             return None
+        except BaseException:
+            breaker.record("other")
+            raise
+        breaker.record(None)
 
         record_usage_for(self._pool, client_id, "search",
                 Usage(self.model, requests=1, input_tokens=embedding.input_tokens))
@@ -73,12 +85,21 @@ class QueryReranker:
         None if reranking failed (keep search's order)."""
         if not hits:
             return []
+        breaker = breaker_for("bedrock_rerank")
+        if not breaker.allow():
+            return None
         try:
             ranking = self._reranker.rerank(query, [hit.match for hit in hits], top_n=limit)
         except RerankError as exc:
-            log = logger.error if exc.kind == "configuration" else logger.warning
-            log("Search results of %s not reranked: %s", client_id, exc)
+            breaker.record(exc.kind)
+            throttled(logger, logging.ERROR if exc.kind == "configuration" else logging.WARNING,
+                      f"rerank-{exc.kind}", "Search results of %s not reranked: %s",
+                      client_id, exc)
             return None
+        except BaseException:
+            breaker.record("other")
+            raise
+        breaker.record(None)
         if ranking.search_units:
             record_usage_for(self._pool, client_id, "rerank", ranking.usage(self.model))
         return apply_ranking(hits, ranking)

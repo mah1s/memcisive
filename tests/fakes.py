@@ -128,12 +128,14 @@ class FakeLLM:
         self._answer = answer or _cite_shared_words
         self._lock = threading.Lock()
 
-    def complete(self, system, user, max_tokens, schema=None, effort="low", thinking=False):
+    def complete(self, system, user, max_tokens, schema=None, effort="low", thinking=False,
+                 timeout=None):
         from mem_ai.llm import Completion
 
         with self._lock:
             self.calls.append({"system": system, "user": user, "max_tokens": max_tokens,
-                               "schema": schema, "effort": effort, "thinking": thinking})
+                               "schema": schema, "effort": effort, "thinking": thinking,
+                               "timeout": timeout})
             error = self._errors.pop(0) if self._errors else None
         if error is not None:
             raise error

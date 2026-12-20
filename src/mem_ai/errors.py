@@ -65,7 +65,7 @@ def error_responses(*status_codes: int) -> dict[int | str, dict[str, Any]]:
     return {code: {"model": ErrorResponse, "description": HTTPStatus(code).phrase} for code in status_codes}
 
 
-def _json(status_code: int, error: str, description: str, details: Any = None,
+def error_response(status_code: int, error: str, description: str, details: Any = None,
           headers: dict[str, str] | None = None) -> JSONResponse:
     body = ErrorResponse(error=error, error_description=description, details=details)
     return JSONResponse(body.model_dump(exclude_none=True), status_code=status_code, headers=headers)
@@ -73,28 +73,28 @@ def _json(status_code: int, error: str, description: str, details: Any = None,
 
 async def _handle_http_exception(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     if isinstance(exc, APIError):
-        return _json(exc.status_code, exc.error, exc.detail, exc.details, exc.headers)
+        return error_response(exc.status_code, exc.error, exc.detail, exc.details, exc.headers)
     description = exc.detail if isinstance(exc.detail, str) else HTTPStatus(exc.status_code).phrase
     code = _DEFAULT_CODES.get(exc.status_code, "error")
-    return _json(exc.status_code, code, description, headers=exc.headers)
+    return error_response(exc.status_code, code, description, headers=exc.headers)
 
 
 async def _handle_validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
     # Location, message and type only: never echo the submitted input back.
     details = [{"loc": list(e["loc"]), "msg": e["msg"], "type": e["type"]} for e in exc.errors()]
-    return _json(422, "invalid_request", "The request body or parameters are invalid.", details)
+    return error_response(422, "invalid_request", "The request body or parameters are invalid.", details)
 
 
 async def _handle_database_unavailable(request: Request, exc: Exception) -> JSONResponse:
     # Connection refused, database restarting, or no free pooled connection in time.
     logger.error("Database unavailable on %s %s: %s", request.method, request.url.path, exc)
-    return _json(503, "service_unavailable", "The service is temporarily unavailable.",
+    return error_response(503, "service_unavailable", "The service is temporarily unavailable.",
                  headers={"Retry-After": "5"})
 
 
 async def _handle_unexpected_error(request: Request, exc: Exception) -> JSONResponse:
     logger.exception("Unhandled error on %s %s", request.method, request.url.path)
-    return _json(500, "server_error", "Internal server error.")
+    return error_response(500, "server_error", "Internal server error.")
 
 
 def install_error_handlers(app: FastAPI) -> None:

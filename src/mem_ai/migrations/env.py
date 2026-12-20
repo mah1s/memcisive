@@ -17,9 +17,9 @@ config = context.config
 def _database_url() -> str:
     url = config.attributes.get("database_url")
     if url is None:  # invoked via the `alembic` CLI rather than `memai db upgrade`
-        from mem_ai.config import get_database_url
+        from mem_ai.config import get_migration_database_url
 
-        url = get_database_url()
+        url = get_migration_database_url()
     # SQLAlchemy needs the driver named: use psycopg 3, as the app does.
     return re.sub(r"^postgres(ql)?://", "postgresql+psycopg://", url)
 

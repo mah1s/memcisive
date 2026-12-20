@@ -28,7 +28,7 @@ from typing import Any, Protocol
 import anthropic
 import httpx2 as httpx
 
-from mem_ai import config
+from mem_ai import config, metrics
 from mem_ai.bedrock import ErrorKind, kind_of_status
 from mem_ai.usage import Usage
 
@@ -66,7 +66,7 @@ class LLM(Protocol):
 
     def complete(self, system: str, user: str, max_tokens: int,
                  schema: dict[str, Any] | None = None, effort: str = "low",
-                 thinking: bool = False) -> Completion: ...
+                 thinking: bool = False, timeout: float | None = None) -> Completion: ...
 
 
 class AnthropicLLM:
@@ -90,6 +90,7 @@ class AnthropicLLM:
             max_retries=max_retries,
         )
 
+    @metrics.outside_call("anthropic")
     def complete(
         self,
         system: str,
@@ -98,17 +99,25 @@ class AnthropicLLM:
         schema: dict[str, Any] | None = None,
         effort: str = "low",
         thinking: bool = False,
+        timeout: float | None = None,
     ) -> Completion:
         """One request: `system` instructions and one `user` message. With `schema`
-        (JSON Schema), the answer is JSON matching it (structured outputs)."""
+        (JSON Schema), the answer is JSON matching it (structured outputs). With
+        `timeout` (seconds), the request gets that long in all and is not retried,
+        for callers with a deadline; otherwise the client's timeout and retry apply."""
         output_config: dict[str, Any] = {"effort": effort}
         if schema is not None:
             output_config["format"] = {"type": "json_schema", "schema": schema}
         options: dict[str, Any] = {}
         if self.inference_geo is not None:
             options["inference_geo"] = self.inference_geo
+        client = self._client
+        if timeout is not None:
+            client = client.with_options(
+                timeout=httpx.Timeout(timeout, connect=min(timeout, LLM_TIMEOUT.connect)),
+                max_retries=0)
         try:
-            message = self._client.messages.create(
+            message = client.messages.create(
                 model=self.model,
                 max_tokens=max_tokens,
                 system=system,

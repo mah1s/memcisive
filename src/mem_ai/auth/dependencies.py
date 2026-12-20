@@ -10,7 +10,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from fastapi import Depends, status
+from fastapi import Depends, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from mem_ai.auth.clients import KEY_PREFIX, Client, ClientStore, get_client_store, hash_key
@@ -58,6 +58,7 @@ class ApiKeyCaller:
 
 
 def require_api_key_client(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_api_key_bearer),
     store: ClientStore = Depends(get_client_store),
 ) -> ApiKeyCaller:
@@ -66,10 +67,12 @@ def require_api_key_client(
     client = store.authenticate(key) if key.startswith(KEY_PREFIX) else None
     if client is None:
         raise _unauthorized("invalid_client", "Invalid, revoked or disabled API key.")
+    request.state.client_id = client.id  # for the access log line
     return ApiKeyCaller(client=client, key_hash=hash_key(key))
 
 
 def require_client(
+    request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(_token_bearer),
     keyring: Keyring = Depends(get_keyring),
     store: ClientStore = Depends(get_client_store),
@@ -89,6 +92,7 @@ def require_client(
     if token_strict_mode() and not store.key_still_valid(verified.client.id, verified.key_ref):
         logger.info("Rejected token %s: key or client revoked", verified.token_id)
         raise _unauthorized("invalid_token", "Access token has been revoked.")
+    request.state.client_id = verified.client.id  # for the access log line
     return verified.client
 
 

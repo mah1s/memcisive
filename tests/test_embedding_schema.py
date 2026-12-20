@@ -248,6 +248,7 @@ def test_invalid_usage_rows_are_rejected(memories, conn, operation, model, token
 
 def test_upgrade_queues_memories_stored_before_it(empty_database, store):
     command.upgrade(db._alembic_config(), "0003")
+    db.grant_runtime_access()  # as `db upgrade` does after migrating
     store.create("alice")
     with psycopg.connect(empty_database) as conn:
         as_client(conn, "alice")
@@ -278,6 +279,7 @@ def test_upgrade_without_pgvector_explains_what_to_do(empty_database, admin_data
                          autocommit=True) as conn:
         conn.execute("DROP EXTENSION vector")
     command.upgrade(db._alembic_config(), "0003")
+    db.grant_runtime_access()  # as `db upgrade` does after migrating
     with pytest.raises(RuntimeError, match="CREATE EXTENSION vector"):
         db.upgrade()
     assert db.current_revision() == "0003"

@@ -8,16 +8,19 @@
     memai disable-client ID       reject the client's keys
     memai enable-client ID        accept them again
     memai delete-client ID --yes  delete a client, its keys and all its memories
+    memai set-limits ID [...]     show or change a client's rate limits and quotas
 
     memai signing-key generate    print a new token-signing private key (PEM)
     memai signing-key info        show the configured signing keys' ids
 
-    memai db upgrade              apply database migrations
+    memai db upgrade              apply database migrations (as the owner role), then
+                                  give the runtime role access to the tables
     memai db status               show the schema revision, role and embedding queue
 
     memai worker                  embed new memories with Bedrock (runs until stopped)
     memai reembed --failed        queue failed memories again (or --other-model)
     memai usage                   Bedrock and LLM usage per client (--client, --since, --daily)
+    memai prune-usage             delete usage older than --keep-days (default 400; --dry-run)
     memai bedrock check           embed one sentence to test the Bedrock settings
                                   (--rerank: rank two sentences instead; --all: both)
     memai llm check               ask the LLM one question to test the Anthropic API settings
@@ -44,12 +47,14 @@ from mem_ai.auth import get_client_store
 from mem_ai.auth.signing_keys import generate_private_key_pem, get_keyring
 from mem_ai.config import get_embedding_model, get_worker_concurrency
 from mem_ai.memories.jobs import JobAdmin
-from mem_ai.usage import usage_report
+from mem_ai.usage import DEFAULT_KEEP_DAYS, MIN_KEEP_DAYS, prune_usage, usage_report
 from mem_ai import llm, rerank
 from mem_ai.bedrock import BedrockError
 from mem_ai.embeddings import EmbeddingError, check, get_embedder
 from mem_ai.llm import LLMError, get_llm
 from mem_ai.rerank import RerankError, get_reranker
+
+logger = logging.getLogger(__name__)
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -68,6 +73,18 @@ def _build_parser() -> argparse.ArgumentParser:
     )
 
     sub.add_parser("list-clients", help="list clients")
+
+    set_limits = sub.add_parser(
+        "set-limits", help="show (no options) or change a client's rate limits and quotas")
+    set_limits.add_argument("client_id")
+    for flag, what in [("--rate", "requests per minute"),
+                       ("--context-rate", "/context requests per minute")]:
+        set_limits.add_argument(flag, metavar="N|off|default",
+                                help=f"{what}; off = no limit, default = the server's setting")
+    for flag, what in [("--max-memories", "stored memories"),
+                       ("--embed-tokens", "embedding tokens per month"),
+                       ("--condense-tokens", "LLM tokens for condensing per month")]:
+        set_limits.add_argument(flag, metavar="N|none", help=f"quota: {what}; none = no quota")
 
     for name, help_text in [
         ("rotate-key", "add a new key to a client; old keys keep working"),
@@ -120,6 +137,12 @@ def _build_parser() -> argparse.ArgumentParser:
                        help="last day, UTC (default: today)")
     usage.add_argument("--daily", action="store_true", help="one line per day")
 
+    prune = sub.add_parser("prune-usage", help="delete old usage records")
+    prune.add_argument("--keep-days", type=int, default=DEFAULT_KEEP_DAYS, metavar="N",
+                       help=f"keep the last N days, UTC (default {DEFAULT_KEEP_DAYS}, "
+                       f"at least {MIN_KEEP_DAYS})")
+    prune.add_argument("--dry-run", action="store_true", help="only count what would go")
+
     bedrock = sub.add_parser("bedrock", help="check the Amazon Bedrock connection")
     bedrock_sub = bedrock.add_subparsers(dest="bedrock_command", required=True)
     bedrock_check = bedrock_sub.add_parser(
@@ -159,8 +182,10 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def _db_command(command: str) -> None:
     if command == "upgrade":
-        db.upgrade()
+        runtime = db.upgrade()
         print(f"Database is at the latest schema revision ({db.head_revision()}).")
+        if runtime:
+            print(f"Runtime role {runtime!r} may read and write rows of every table.")
     elif command == "status":
         current, head = db.current_revision(), db.head_revision()
         role = db.current_role()
@@ -168,7 +193,8 @@ def _db_command(command: str) -> None:
         print(f"latest   {head}")
         print(
             f"role     {role.name} (superuser: {_yes_no(role.superuser)}, "
-            f"bypass RLS: {_yes_no(role.bypass_rls)})"
+            f"bypass RLS: {_yes_no(role.bypass_rls)}, owns the tables: "
+            f"{_yes_no(role.owns_tables)})"
         )
         if current != head:
             print("Run: memai db upgrade")
@@ -264,20 +290,21 @@ def _run_worker(concurrency: int | None) -> int:
     if not 1 <= concurrency <= 32:
         raise ValueError(f"--concurrency must be between 1 and 32; got {concurrency}.")
     embedder = get_embedder()  # Bedrock settings first: no need to wait for the database
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    logging.getLogger("httpx2").setLevel(logging.WARNING)  # not one line per Bedrock call
+    from mem_ai import logs
+
+    logs.configure()  # MEMAI_LOG_FORMAT / MEMAI_LOG_LEVEL
     stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
     with embedder:
         check_startup()
-        print(
-            f"memai worker: {embedder.model} in {embedder.region}, concurrency {concurrency}. "
-            "Ctrl+C to stop.",
-            flush=True,
-        )
+        from mem_ai import metrics
+
+        metrics.start("worker")  # if MEMAI_METRICS_PORT is set
+        logger.info("memai worker started: %s in %s, concurrency %d. Ctrl+C to stop.",
+                    embedder.model, embedder.region, concurrency)
         Worker(get_embedding_jobs(), embedder, concurrency).run(stop)
-    print("memai worker stopped.")
+    logger.info("memai worker stopped.")
     return 0
 
 
@@ -468,6 +495,81 @@ def _run_context_eval(path: str | None, limit: int | None, max_tokens: int | Non
     return 0
 
 
+_LIMIT_FLAGS = {  # option -> (column, kind)
+    "rate": ("requests_per_minute", "rate"),
+    "context_rate": ("context_requests_per_minute", "rate"),
+    "max_memories": ("max_memories", "quota"),
+    "embed_tokens": ("embed_tokens_per_month", "quota"),
+    "condense_tokens": ("condense_tokens_per_month", "quota"),
+}
+
+
+def _limit_value(flag: str, raw: str, kind: str) -> int | None:
+    word = raw.strip().lower()
+    if kind == "rate" and word == "default":
+        return None
+    if kind == "rate" and word == "off":
+        return 0
+    if kind == "quota" and word == "none":
+        return None
+    try:
+        value = int(word.replace(",", "").replace("_", ""))
+    except ValueError:
+        value = 0
+    if value <= 0:
+        allowed = "a positive number, off or default" if kind == "rate" else "a positive number or none"
+        raise ValueError(f"--{flag.replace('_', '-')} must be {allowed}; got {raw!r}.")
+    return value
+
+
+def _set_limits(args: argparse.Namespace) -> int:
+    from mem_ai.limits import CACHE_SECONDS, LimitStore
+
+    limit_store = LimitStore(db.get_pool())
+    changes = {column: _limit_value(flag, getattr(args, flag), kind)
+               for flag, (column, kind) in _LIMIT_FLAGS.items()
+               if getattr(args, flag) is not None}
+    if changes:
+        limits = limit_store.set(args.client_id, **changes)
+    else:
+        if args.client_id not in {c.id for c in get_client_store().all()}:
+            raise ValueError(f"No client {args.client_id!r}.")
+        limits = limit_store.get(args.client_id)
+    used = limit_store.used(args.client_id)
+
+    def rate(column: str) -> str:
+        value = getattr(limits, column)
+        effective = limits.effective_rate(column)
+        shown = f"{effective:,} per minute" if effective else "no limit"
+        return f"{shown} ({'set' if value is not None else 'server default'})"
+
+    def quota(column: str, amount: int, unit: str) -> str:
+        value = getattr(limits, column)
+        return f"{'no quota' if value is None else f'{value:,}'}; {amount:,} {unit}"
+
+    print(f"Limits of {args.client_id!r}:")
+    print(f"  requests          {rate('requests_per_minute')}")
+    print(f"  context requests  {rate('context_requests_per_minute')}")
+    print(f"  memories          {quota('max_memories', used.memories, 'stored')}")
+    print(f"  embed tokens      {quota('embed_tokens_per_month', used.embed_tokens, 'this month')}")
+    print(f"  condense tokens   "
+          f"{quota('condense_tokens_per_month', used.condense_tokens, 'this month')}")
+    if changes:
+        print(f"Changes apply on every API server within {CACHE_SECONDS:.0f} s.")
+    return 0
+
+
+def _limits_summary(limits) -> str:
+    parts = []
+    for flag, (column, kind) in _LIMIT_FLAGS.items():
+        value = getattr(limits, column)
+        if value is None:
+            continue
+        name = flag.replace("_", "-")
+        parts.append(f"{name}:off" if kind == "rate" and value == 0 else f"{name}:{value}")
+    return ",".join(parts) or "default"
+
+
 def _yes_no(value: bool) -> str:
     return "yes" if value else "no"
 
@@ -529,6 +631,12 @@ def run(argv: list[str] | None = None) -> int:
             case "usage":
                 _print_usage(args.client, args.since, args.until, args.daily)
                 return 0
+            case "prune-usage":
+                pruned = prune_usage(args.keep_days, args.dry_run)
+                verb = "Would delete" if args.dry_run else "Deleted"
+                print(f"{verb} {pruned.rows} usage record(s) of days before {pruned.cutoff} "
+                      f"(UTC), keeping the last {args.keep_days} days.")
+                return 0
         store = get_client_store()
         match args.command:
             case None | "serve":
@@ -546,17 +654,23 @@ def run(argv: list[str] | None = None) -> int:
                 )
                 _print_key(args.client_id, store.create(args.client_id, scopes))
             case "list-clients":
+                from mem_ai.limits import LimitStore
+
                 clients = store.all()
                 if not clients:
                     print("No clients yet. Create one with: memai create-client <client-id>")
+                limit_store = LimitStore(db.get_pool())
                 for c in clients:
                     state = "active" if c.active else "disabled"
                     n_keys, last_used = store.key_summary(c.id)
                     print(
                         f"{c.id:<24} {state:<9} keys={n_keys} "
                         f"scopes={','.join(c.scopes)} created={c.created_at} "
-                        f"last_used={last_used or 'never'}"
+                        f"last_used={last_used or 'never'} "
+                        f"limits={_limits_summary(limit_store.get(c.id))}"
                     )
+            case "set-limits":
+                return _set_limits(args)
             case "rotate-key":
                 _print_key(args.client_id, store.rotate_key(args.client_id))
                 print("\nOld keys still work. After the client switches, run:")

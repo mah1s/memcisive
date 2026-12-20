@@ -24,7 +24,7 @@ from urllib.parse import quote
 
 import httpx2 as httpx
 
-from mem_ai import config
+from mem_ai import config, metrics
 from mem_ai.bedrock import BedrockError, error_from, runtime_url
 from mem_ai.usage import Usage
 
@@ -82,6 +82,7 @@ class BedrockReranker:
             follow_redirects=False,
         )
 
+    @metrics.outside_call("bedrock_rerank")
     def rerank(self, query: str, documents: Sequence[str], top_n: int) -> Ranking:
         """The `top_n` most relevant of `documents` for `query`, best first."""
         if not query.strip():

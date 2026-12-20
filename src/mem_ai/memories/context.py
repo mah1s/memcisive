@@ -36,6 +36,7 @@ between models, and an exact count would cost another request.
 
 import json
 import logging
+import time
 import unicodedata
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -44,13 +45,18 @@ from uuid import UUID
 from psycopg_pool import ConnectionPool
 
 from mem_ai import db
+from mem_ai.breaker import breaker_for
+from mem_ai.limits import limit_cache
 from mem_ai.llm import LLM, LLMError, get_process_llm
+from mem_ai.logs import throttled
 from mem_ai.memories.query import record_usage_for
 from mem_ai.memories.store import SearchHit
 
 logger = logging.getLogger(__name__)
 
 CHARS_PER_TOKEN = 4
+# Less time than this left before the request's deadline: don't ask the LLM.
+MIN_LLM_SECONDS = 1.0
 # Room for the JSON wrapper and cited ids, on top of the context's own budget.
 ANSWER_OVERHEAD_TOKENS = 64
 TOKENS_PER_CITED_ID = 6
@@ -110,6 +116,10 @@ class Context:
     text: str
     sources: list[UUID]  # memories the text is based on, best first
     condensed: bool  # False: the memories themselves, trimmed (LLM unavailable)
+    # Why it is empty or uncondensed, for metrics: no_hits, nothing_relevant, uncited,
+    # llm_error, breaker_open, deadline, stopped, bad_answer, repeats_instructions,
+    # no_llm; "" when condensed.
+    reason: str = ""
 
 
 class Condenser:
@@ -122,28 +132,49 @@ class Condenser:
         return self._llm.model
 
     def condense(self, client_id: str, query: str, hits: Sequence[SearchHit],
-                 max_tokens: int) -> Context:
-        """A summary of `hits` relevant to `query`, within about `max_tokens` tokens."""
+                 max_tokens: int, deadline: float | None = None) -> Context:
+        """A summary of `hits` relevant to `query`, within about `max_tokens` tokens.
+        With a `deadline` (time.monotonic()), the LLM gets only the time left, without
+        a retry, and isn't asked at all if less than MIN_LLM_SECONDS remain."""
         if not hits:
-            return Context("", [], condensed=True)
+            return Context("", [], condensed=True, reason="no_hits")
+        timeout = None
+        if deadline is not None:
+            timeout = deadline - time.monotonic()
+            if timeout < MIN_LLM_SECONDS:
+                logger.warning("Memories of %s not condensed: no time left for the LLM",
+                               client_id)
+                return uncondensed(hits, max_tokens, "deadline")
+        breaker = breaker_for("anthropic")
+        if not breaker.allow():
+            return uncondensed(hits, max_tokens, "breaker_open")
         ids = {f"m{i}": hit for i, hit in enumerate(hits, 1)}
+        options = {} if timeout is None else {"timeout": timeout}
         try:
             completion = self._llm.complete(
                 SYSTEM_PROMPT,
                 prompt(query, ids, max_tokens),
                 max_tokens=max_tokens + ANSWER_OVERHEAD_TOKENS + TOKENS_PER_CITED_ID * len(hits),
                 schema=ANSWER_SCHEMA,
+                **options,
             )
         except LLMError as exc:
-            log = logger.error if exc.kind == "configuration" else logger.warning
-            log("Memories of %s not condensed: %s", client_id, exc)
-            return uncondensed(hits, max_tokens)
+            breaker.record(exc.kind)
+            throttled(logger, logging.ERROR if exc.kind == "configuration" else logging.WARNING,
+                      f"condense-{exc.kind}", "Memories of %s not condensed: %s", client_id, exc)
+            return uncondensed(hits, max_tokens, "llm_error")
+        except BaseException:
+            breaker.record("other")
+            raise
+        breaker.record(None)  # it answered; whether the answer is usable is checked below
 
-        record_usage_for(self._pool, client_id, "condense", completion.usage(self.model))
+        usage = completion.usage(self.model)
+        record_usage_for(self._pool, client_id, "condense", usage)
+        limit_cache.count(client_id, condense_tokens=usage.input_tokens + usage.output_tokens)
         if completion.stop_reason != "end_turn":  # refusal, cut off (JSON incomplete), ...
             logger.warning("Memories of %s not condensed: the LLM stopped with %s",
                            client_id, completion.stop_reason)
-            return uncondensed(hits, max_tokens)
+            return uncondensed(hits, max_tokens, "stopped")
         try:
             answer = json.loads(completion.text)
             text, cited = answer["context"], answer["memory_ids"]
@@ -152,19 +183,19 @@ class Condenser:
         except (ValueError, KeyError, TypeError):
             logger.warning("Memories of %s not condensed: unexpected answer from the LLM",
                            client_id)
-            return uncondensed(hits, max_tokens)
+            return uncondensed(hits, max_tokens, "bad_answer")
 
         text = trim(clean(text).strip(), max_tokens)
         used = {key for key in cited if isinstance(key, str) and key in ids}  # drops made-up ids
         if not text:
-            return Context("", [], condensed=True)
+            return Context("", [], condensed=True, reason="nothing_relevant")
         if not used:  # not grounded in the memories: treated as "nothing relevant"
             logger.info("Context for %s is empty: the answer cites no memory", client_id)
-            return Context("", [], condensed=True)
+            return Context("", [], condensed=True, reason="uncited")
         if repeats_instructions(text):
             logger.warning("Memories of %s not condensed: the answer repeats the instructions",
                            client_id)
-            return uncondensed(hits, max_tokens)
+            return uncondensed(hits, max_tokens, "repeats_instructions")
         return Context(text, [hit.memory.id for key, hit in ids.items() if key in used],
                        condensed=True)
 
@@ -197,7 +228,7 @@ def repeats_instructions(text: str) -> bool:
     return any(marker in flat for marker in PROMPT_MARKERS)
 
 
-def uncondensed(hits: Sequence[SearchHit], max_tokens: int) -> Context:
+def uncondensed(hits: Sequence[SearchHit], max_tokens: int, reason: str = "") -> Context:
     """The memories themselves, one per line, best first, as many as fit the budget;
     a first memory longer than the budget is cut."""
     budget = max_tokens * CHARS_PER_TOKEN
@@ -215,7 +246,7 @@ def uncondensed(hits: Sequence[SearchHit], max_tokens: int) -> Context:
         lines.append(line)
         sources.append(hit.memory.id)
         used += cost
-    return Context("\n".join(lines), sources, condensed=False)
+    return Context("\n".join(lines), sources, condensed=False, reason=reason)
 
 
 def trim(text: str, max_tokens: int) -> str:

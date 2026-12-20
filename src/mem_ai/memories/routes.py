@@ -14,15 +14,17 @@ A memory of another client is indistinguishable from one that doesn't exist
 import base64
 import binascii
 import json
+import time
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
-from mem_ai import config
+from mem_ai import config, metrics
 from mem_ai.auth import Client, require_scope
 from mem_ai.errors import APIError, error_responses
+from mem_ai.limits import enforce_context_limits, enforce_memory_quotas
 from mem_ai.memories.models import (
     DEFAULT_PAGE_SIZE,
     MAX_IDEMPOTENCY_KEY_LENGTH,
@@ -64,6 +66,8 @@ Condensing = Annotated[Condenser | None, Depends(get_condenser)]
 # Memories search hands to the reranker: as many as a request may return. Up to
 # 100 cost one Cohere search unit.
 RERANK_CANDIDATES = 50
+# /context answers within about this many seconds: the LLM gets what search left.
+CONTEXT_DEADLINE_SECONDS = 15.0
 
 
 def _not_found() -> APIError:
@@ -122,8 +126,9 @@ def _parse_metadata_filter(raw: str) -> dict[str, Any]:
     response_model=Memory,
     responses={
         200: {"model": Memory, "description": "Repeated request: the memory it created before."},
-        **error_responses(401, 403, 409, 422),
+        **error_responses(401, 403, 409, 422, 429),
     },
+    dependencies=[Depends(enforce_memory_quotas)],
 )
 def create_memory(
     memory: MemoryCreate,
@@ -253,8 +258,8 @@ def search_memories(
     and scored 0 to 1; if reranking is unavailable, `reranked` is false and the results
     keep search's order. `rerank: false` skips it.
     """
-    hits, mode, reranked = _find(client.id, search.query, search.limit, search.metadata,
-                                 search.rerank, store, embedder, reranker)
+    hits, mode, reranked = _find("search", client.id, search.query, search.limit,
+                                 search.metadata, search.rerank, store, embedder, reranker)
     return SearchResults(
         data=[{"memory": h.memory, "score": h.score, "match": h.match} for h in hits],
         mode=mode,
@@ -263,7 +268,8 @@ def search_memories(
 
 
 @router.post("/memories/context", response_model=ContextResponse,
-             responses=error_responses(401, 403, 422))
+             responses=error_responses(401, 403, 422, 429),
+             dependencies=[Depends(enforce_context_limits)])
 def memory_context(
     request: ContextRequest, client: Reader, store: Store, embedder: QueryEmbedding,
     reranker: Reranking, condenser: Condensing,
@@ -278,22 +284,27 @@ def memory_context(
     `condensed` is false and the context is the best-matching memories themselves,
     trimmed to the budget.
     """
-    hits, mode, reranked = _find(client.id, request.query, request.limit, request.metadata,
-                                 request.rerank, store, embedder, reranker)
+    deadline = time.monotonic() + CONTEXT_DEADLINE_SECONDS
+    hits, mode, reranked = _find("context", client.id, request.query, request.limit,
+                                 request.metadata, request.rerank, store, embedder, reranker)
     if condenser is not None:
-        context = condenser.condense(client.id, request.query, hits, request.max_tokens)
+        context = condenser.condense(client.id, request.query, hits, request.max_tokens,
+                                     deadline)
     else:
-        context = uncondensed(hits, request.max_tokens)
+        context = uncondensed(hits, request.max_tokens, "no_llm")
+    outcome = ("uncondensed" if not context.condensed
+               else "condensed" if context.text else "empty")
+    metrics.contexts.labels(outcome, context.reason).inc()
     return ContextResponse(context=context.text, sources=context.sources,
                            condensed=context.condensed, mode=mode, reranked=reranked)
 
 
-def _find(client_id: str, query: str, limit: int, metadata: dict[str, Any], rerank: bool,
-          store: MemoryStore, embedder: QueryEmbedder | None,
+def _find(endpoint: str, client_id: str, query: str, limit: int, metadata: dict[str, Any],
+          rerank: bool, store: MemoryStore, embedder: QueryEmbedder | None,
           reranker: QueryReranker | None) -> tuple[list[SearchHit], str, bool]:
     """Search (and rerank): the best `limit` memories, how they were found, and whether
     they were reranked."""
-    rerank = rerank and reranker is not None
+    requested, rerank = rerank, rerank and reranker is not None
     query_vector = embedder.embed(client_id, query) if embedder else None
     results = store.search(
         client_id,
@@ -306,4 +317,6 @@ def _find(client_id: str, query: str, limit: int, metadata: dict[str, Any], rera
     hits, reranked = results.hits, False
     if rerank and (reordered := reranker.rerank(client_id, query, hits, limit)) is not None:
         hits, reranked = reordered, True
+    metrics.searches.labels(endpoint, results.mode,
+                            "off" if not requested else "reranked" if reranked else "fallback").inc()
     return hits[:limit], results.mode, reranked

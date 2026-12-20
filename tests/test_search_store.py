@@ -265,13 +265,14 @@ def test_many_closer_chunks_of_other_clients_dont_hide_the_clients_own(
 
 
 def test_hnsw_iterative_scan_finds_a_clients_rows_among_many_others(
-    memories, embedder, migrated_database
+    memories, embedder, owner_database_url
 ):
     """The pgvector behaviour search relies on when PostgreSQL picks the HNSW index:
     with iterative scans (as search sets them), filtering to one client still returns
     its rows; without, the ef_search nearest rows are all another client's."""
     vector = embedder.embed("tea").vector
-    with psycopg.connect(migrated_database, autocommit=True) as conn:
+    # As the owner: dropping an index (rolled back below) needs it.
+    with psycopg.connect(owner_database_url, autocommit=True) as conn:
         add_embedded_chunks(conn, "bob", vectors_about(embedder, "tea", 1000))
         add_embedded_chunks(conn, "alice", vectors_about(embedder, "football", 5))  # farther
         with conn.transaction(force_rollback=True):  # the DROP INDEX below is undone

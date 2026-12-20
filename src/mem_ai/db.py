@@ -8,8 +8,19 @@ Usage:
 Schema changes are managed with Alembic (src/mem_ai/migrations) and applied
 with `memai db upgrade`.
 
-memai must connect as a normal role (not a superuser, no BYPASSRLS): row-level
-security, which keeps clients' memories apart, does not apply to those roles.
+Two roles (docs/guide.md: Database roles):
+- the owner of memai's tables runs migrations (MEMAI_MIGRATION_DATABASE_URL);
+- the runtime role (MEMAI_DATABASE_URL) serves requests and runs workers and admin
+  commands. It may read and write rows, nothing else: it can't alter tables or turn
+  off row-level security, which keeps clients' memories apart. `upgrade()` grants it
+  that access after migrating.
+Neither may be a superuser or have BYPASSRLS: row-level security doesn't apply to them.
+With only MEMAI_DATABASE_URL set, one role does both (development).
+
+Compatible with PgBouncer in transaction mode: client ids and search settings are
+set per transaction (set_config(..., true), SET LOCAL). Prepared statements need
+PgBouncer 1.21+ with max_prepared_statements > 0, or MEMAI_DB_PREPARED_STATEMENTS=false.
+Workers LISTEN for new memories, so they should connect to Postgres directly.
 """
 
 import logging
@@ -20,10 +31,18 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from psycopg import errors
+import psycopg
+from psycopg import errors, sql
+from psycopg.conninfo import conninfo_to_dict
 from psycopg_pool import ConnectionPool
 
-from mem_ai.config import get_database_url, get_db_pool_size, get_env
+from mem_ai.config import (
+    db_prepared_statements,
+    get_database_url,
+    get_db_pool_size,
+    get_env,
+    get_migration_database_url,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,17 +56,20 @@ _pools_lock = threading.Lock()
 
 def get_pool() -> ConnectionPool:
     """Return the connection pool for the configured database, opening it on first use."""
-    key = (get_database_url(), get_db_pool_size())
+    key = (get_database_url(), get_db_pool_size(), db_prepared_statements())
     with _pools_lock:
         pool = _pools.get(key)
         if pool is None:
-            url, size = key
+            url, size, prepare = key
+            kwargs = {"connect_timeout": CONNECT_TIMEOUT_SECONDS, "application_name": "memai"}
+            if not prepare:  # None: psycopg never prepares statements
+                kwargs["prepare_threshold"] = None
             pool = ConnectionPool(
                 url,
                 min_size=1,
                 max_size=size,
                 timeout=POOL_TIMEOUT_SECONDS,
-                kwargs={"connect_timeout": CONNECT_TIMEOUT_SECONDS, "application_name": "memai"},
+                kwargs=kwargs,
                 # Discard connections broken by a database restart before handing them out.
                 check=ConnectionPool.check_connection,
                 open=False,
@@ -66,6 +88,12 @@ def close_pools() -> None:
         _pools.clear()
 
 
+def pool_stats() -> list[dict[str, int]]:
+    """Connection counts of the open pools (psycopg_pool's get_stats); opens none."""
+    with _pools_lock:
+        return [pool.get_stats() for pool in _pools.values()]
+
+
 def ping() -> None:
     """Raise if the database can't be reached."""
     with get_pool().connection() as conn:
@@ -80,6 +108,7 @@ class RoleInfo:
     name: str
     superuser: bool
     bypass_rls: bool
+    owns_tables: bool = False  # the owner of memai's tables, or a member of it
 
     @property
     def skips_row_level_security(self) -> bool:
@@ -89,28 +118,41 @@ class RoleInfo:
 def current_role() -> RoleInfo:
     """The role memai is connected as, and whether row-level security applies to it."""
     with get_pool().connection() as conn:
-        name, superuser, bypass_rls = conn.execute(
-            "SELECT rolname, rolsuper, rolbypassrls FROM pg_roles WHERE rolname = current_user"
+        name, superuser, bypass_rls, owns_tables = conn.execute(
+            """
+            SELECT rolname, rolsuper, rolbypassrls,
+                   coalesce((SELECT pg_has_role(current_user, relowner, 'MEMBER')
+                             FROM pg_class WHERE oid = to_regclass('memories')), false)
+            FROM pg_roles WHERE rolname = current_user
+            """
         ).fetchone()
-    return RoleInfo(name, superuser, bypass_rls)
+    return RoleInfo(name, superuser, bypass_rls, owns_tables)
 
 
 def role_problem(role: RoleInfo) -> str | None:
     """Why this role is unsafe for memai, or None if it is fine."""
-    if not role.skips_row_level_security:
-        return None
-    what = "a superuser" if role.superuser else "allowed to bypass row-level security"
-    return (
-        f"Connected to the database as {role.name!r}, which is {what}. Row-level security "
-        "does not apply to it, so the database would not keep clients' memories apart. "
-        "Connect as a normal role (see README: Database roles)."
-    )
+    if role.skips_row_level_security:
+        what = "a superuser" if role.superuser else "allowed to bypass row-level security"
+        return (
+            f"Connected to the database as {role.name!r}, which is {what}. Row-level security "
+            "does not apply to it, so the database would not keep clients' memories apart. "
+            "Connect as a normal role (see docs/guide.md: Database roles)."
+        )
+    if role.owns_tables:
+        return (
+            f"Connected to the database as {role.name!r}, which owns memai's tables and could "
+            "turn off the row-level security that keeps clients' memories apart. Connect as "
+            "a runtime role in MEMAI_DATABASE_URL, and as the owner only for migrations, in "
+            "MEMAI_MIGRATION_DATABASE_URL (see docs/guide.md: Database roles)."
+        )
+    return None
 
 
 def check_role() -> None:
     """Refuse a role that skips row-level security, except in development (warning only).
 
     Fails closed: any MEMAI_ENV other than "development" (production, staging, ...) refuses.
+    In development, one role may own the tables and run memai (warning only).
     """
     problem = role_problem(current_role())
     if problem is None:
@@ -127,7 +169,7 @@ def _alembic_config() -> Config:
     config = Config()
     config.set_main_option("script_location", str(MIGRATIONS_DIR))
     # Passed as an attribute, not an ini option, so "%" in passwords needs no escaping.
-    config.attributes["database_url"] = get_database_url()
+    config.attributes["database_url"] = get_migration_database_url()
     return config
 
 
@@ -148,9 +190,46 @@ def current_revision() -> str | None:
     return row[0] if row else None
 
 
-def upgrade() -> None:
-    """Apply all pending migrations."""
+def upgrade() -> str | None:
+    """Apply all pending migrations as the owner, then give the runtime role access to
+    every table. Returns the runtime role's name if it differs from the owner."""
     command.upgrade(_alembic_config(), "head")
+    return grant_runtime_access()
+
+
+def runtime_role_name() -> str:
+    """The user in MEMAI_DATABASE_URL (asked of the server if the URL names none)."""
+    user = conninfo_to_dict(get_database_url()).get("user")
+    if user:
+        return user
+    with psycopg.connect(get_database_url(), connect_timeout=CONNECT_TIMEOUT_SECONDS) as conn:
+        return conn.execute("SELECT current_user").fetchone()[0]
+
+
+def grant_runtime_access() -> str | None:
+    """As the owner: let the runtime role read and write rows of every table (and read
+    the schema version), nothing more. Repeated on every upgrade, so new tables are
+    covered. Nothing to do when one role does both."""
+    role = runtime_role_name()
+    with psycopg.connect(get_migration_database_url(),
+                         connect_timeout=CONNECT_TIMEOUT_SECONDS) as conn:
+        owner = conn.execute("SELECT current_user").fetchone()[0]
+        if role == owner:
+            return None
+        exists = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)).fetchone()
+        if not exists:
+            raise RuntimeError(
+                f"The runtime role {role!r} in MEMAI_DATABASE_URL doesn't exist. Create it "
+                "first, as an administrator (see docs/guide.md: Database roles)."
+            )
+        ident = sql.Identifier(role)
+        for statement in (
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}",
+            "REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM {}",
+            "GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}",
+        ):
+            conn.execute(sql.SQL(statement).format(ident))
+    return role
 
 
 def check_schema() -> None:

@@ -9,6 +9,7 @@
     GET    /v1/memories/{id}       get a memory                     (access token)
     DELETE /v1/memories/{id}       delete a memory                  (access token)
     POST   /v1/memories/search     search memories                  (access token)
+    POST   /v1/memories/context    condensed context for a query    (access token)
 
 Versioned endpoints live under /v1, so the API can change in a /v2 without
 breaking existing clients. /health, /ready and /.well-known stay at fixed paths.
@@ -23,7 +24,7 @@ import uvicorn
 from fastapi import APIRouter, Depends, FastAPI
 from pydantic import BaseModel
 
-from mem_ai import db
+from mem_ai import db, logs, metrics, server
 from mem_ai.auth import (
     get_client_store,
     get_keyring,
@@ -33,11 +34,17 @@ from mem_ai.auth import (
 )
 from mem_ai.config import (
     docs_enabled,
+    get_context_rate_limit,
+    get_rate_limit,
+    get_forwarded_allow_ips,
     get_rerank_model,
+    get_server_threads,
     get_token_ttl,
     token_strict_mode,
 )
 from mem_ai.errors import APIError, error_responses, install_error_handlers
+from mem_ai.limits import enforce_rate_limit
+from mem_ai.logs import RequestLogMiddleware, throttled
 from mem_ai.memories.query import check_query_embedding, close_query_embedders
 from mem_ai.memories.routes import router as memories_router
 from mem_ai.llm import check_llm_settings, close_process_llms
@@ -74,14 +81,16 @@ def ready() -> ReadyResponse:
     try:
         db.ping()
     except Exception as exc:  # any failure means "not ready"
-        logger.warning("Readiness check failed: %s", exc)
+        throttled(logger, logging.WARNING, "readiness", "Readiness check failed: %s", exc)
         raise APIError(503, "service_unavailable", "Database is not reachable.") from None
     return ReadyResponse()
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
+    server.set_thread_limit()
     yield
+    # After uvicorn's graceful shutdown: requests in progress have finished.
     close_query_embedders()
     close_process_rerankers()
     close_process_llms()
@@ -99,9 +108,12 @@ def create_app() -> FastAPI:
         lifespan=lifespan,
     )
     install_error_handlers(app)
+    app.add_middleware(server.BodySizeLimitMiddleware)  # 413 before parsing
+    app.add_middleware(RequestLogMiddleware)  # outermost: request ids and access lines
 
     # Protected endpoints: every route added here requires a valid access token.
-    protected = APIRouter(dependencies=[Depends(require_client)])
+    protected = APIRouter(dependencies=[Depends(require_client), Depends(enforce_rate_limit)],
+                          responses=error_responses(429))
     protected.include_router(memories_router)
 
     v1 = APIRouter(prefix=API_PREFIX, responses=error_responses(422))
@@ -123,6 +135,10 @@ def check_startup() -> None:
     get_keyring()  # signing key present and valid
     get_token_ttl()
     token_strict_mode()
+    get_rate_limit()  # rate-limit settings are valid
+    get_context_rate_limit()
+    get_server_threads()  # server settings are valid
+    get_forwarded_allow_ips()
     db.check_schema()  # reachable and fully migrated
     db.check_role()  # row-level security applies to the role memai connects as
     check_query_embedding()  # Bedrock settings for embedding search queries
@@ -138,5 +154,7 @@ def check_startup() -> None:
 
 
 def serve(host: str = "127.0.0.1", port: int = 8282) -> None:
+    logs.configure()  # first, so startup problems are logged in the configured format
     check_startup()
-    uvicorn.run(app, host=host, port=port, log_level="info")
+    metrics.start("serve")  # if MEMAI_METRICS_PORT is set
+    uvicorn.Server(server.server_config(app, host, port)).run()

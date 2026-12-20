@@ -4,6 +4,7 @@ Values already set in the real environment take precedence over .env,
 so systemd/Docker settings win over a local file.
 """
 
+import ipaddress
 import os
 import re
 from pathlib import Path
@@ -29,7 +30,8 @@ DEFAULT_DB_POOL_SIZE = 10
 
 
 def get_database_url() -> str:
-    """PostgreSQL connection URL, e.g. postgresql://user:pass@host:5432/memai.
+    """PostgreSQL connection URL memai runs with (the runtime role), e.g.
+    postgresql://memai_app:pass@host:5432/memai.
 
     Read from MEMAI_DATABASE_URL or the file named by MEMAI_DATABASE_URL_FILE,
     since it usually contains a password.
@@ -37,11 +39,29 @@ def get_database_url() -> str:
     url = (_read_secret("MEMAI_DATABASE_URL") or "").strip()
     if not url:
         raise RuntimeError(
-            "MEMAI_DATABASE_URL is not set, e.g. postgresql://memai:memai@127.0.0.1:5432/memai"
+            "MEMAI_DATABASE_URL is not set, e.g. "
+            "postgresql://memai_app:memai_app@127.0.0.1:5432/memai"
         )
+    return _check_url("MEMAI_DATABASE_URL", url)
+
+
+def get_migration_database_url() -> str:
+    """URL `memai db upgrade` connects with: the role owning memai's tables.
+    MEMAI_MIGRATION_DATABASE_URL (or _FILE); unset: MEMAI_DATABASE_URL (one role)."""
+    url = (_read_secret("MEMAI_MIGRATION_DATABASE_URL") or "").strip()
+    return _check_url("MEMAI_MIGRATION_DATABASE_URL", url) if url else get_database_url()
+
+
+def _check_url(name: str, url: str) -> str:
     if not url.startswith(("postgresql://", "postgres://")):
-        raise RuntimeError("MEMAI_DATABASE_URL must start with postgresql://")
+        raise RuntimeError(f"{name} must start with postgresql://")
     return url
+
+
+def db_prepared_statements() -> bool:
+    """MEMAI_DB_PREPARED_STATEMENTS: false for connection poolers that can't keep
+    prepared statements (PgBouncer before 1.21, or with max_prepared_statements = 0)."""
+    return _bool("MEMAI_DB_PREPARED_STATEMENTS", True)
 
 
 def get_db_pool_size() -> int:
@@ -225,12 +245,18 @@ def token_strict_mode() -> bool:
     Default (stateless): tokens are checked cryptographically only, so a revoked
     key or disabled client keeps working until its current tokens expire.
     """
-    raw = os.getenv("MEMAI_TOKEN_STRICT", "").strip().lower()
-    if raw in ("", "0", "false", "no", "off"):
+    return _bool("MEMAI_TOKEN_STRICT", False)
+
+
+def _bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in ("0", "false", "no", "off"):
         return False
     if raw in ("1", "true", "yes", "on"):
         return True
-    raise RuntimeError(f"MEMAI_TOKEN_STRICT must be true or false; got {raw!r}.")
+    raise RuntimeError(f"{name} must be true or false; got {raw!r}.")
 
 
 def _read_secret(name: str) -> str | None:
@@ -262,3 +288,115 @@ def get_signing_key_pem() -> str | None:
 def get_previous_signing_keys_pem() -> str | None:
     """PEM key(s), private or public, still accepted for tokens signed before a rotation."""
     return _read_secret("MEMAI_PREVIOUS_SIGNING_KEYS")
+
+
+LOG_FORMATS = ("json", "text")
+LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+def get_log_format() -> str:
+    """MEMAI_LOG_FORMAT: json or text; default text in development, json otherwise."""
+    raw = os.getenv("MEMAI_LOG_FORMAT", "").strip().lower()
+    if not raw:
+        return "text" if get_env() == "development" else "json"
+    if raw not in LOG_FORMATS:
+        raise RuntimeError(f"MEMAI_LOG_FORMAT must be json or text; got {raw!r}.")
+    return raw
+
+
+def get_log_level() -> str:
+    """MEMAI_LOG_LEVEL: DEBUG, INFO (default), WARNING or ERROR."""
+    raw = os.getenv("MEMAI_LOG_LEVEL", "").strip().upper() or "INFO"
+    if raw not in LOG_LEVELS:
+        raise RuntimeError(
+            f"MEMAI_LOG_LEVEL must be one of {', '.join(LOG_LEVELS)}; got {raw!r}.")
+    return raw
+
+
+def get_metrics_port() -> int | None:
+    """MEMAI_METRICS_PORT: where to serve Prometheus metrics; None (unset) = off."""
+    raw = os.getenv("MEMAI_METRICS_PORT", "").strip()
+    if not raw:
+        return None
+    try:
+        port = int(raw)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise RuntimeError(f"MEMAI_METRICS_PORT must be a port number (1-65535); got {raw!r}.")
+    return port
+
+
+def get_metrics_host() -> str:
+    """MEMAI_METRICS_HOST: address the metrics listener binds to. Default 127.0.0.1
+    (this machine only); 0.0.0.0 inside a container, on a private network."""
+    return os.getenv("MEMAI_METRICS_HOST", "").strip() or "127.0.0.1"
+
+
+DEFAULT_RATE_LIMIT = 600  # requests per minute per client, every /v1 data endpoint
+DEFAULT_CONTEXT_RATE_LIMIT = 60  # /v1/memories/context requests per minute per client
+
+
+def _rate(name: str, default: int) -> int:
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 1_000_000:
+        raise RuntimeError(f"{name} must be a whole number of requests per minute "
+                           f"(0 = no limit); got {raw!r}.")
+    return value
+
+
+def get_rate_limit() -> int:
+    """MEMAI_RATE_LIMIT: requests per minute per client (0 = no limit). Default 600."""
+    return _rate("MEMAI_RATE_LIMIT", DEFAULT_RATE_LIMIT)
+
+
+def get_context_rate_limit() -> int:
+    """MEMAI_CONTEXT_RATE_LIMIT: /context requests per minute per client (0 = no limit).
+    Default 60."""
+    return _rate("MEMAI_CONTEXT_RATE_LIMIT", DEFAULT_CONTEXT_RATE_LIMIT)
+
+
+# ---- API server ---------------------------------------------------------------
+
+DEFAULT_SERVER_THREADS = 100
+DEFAULT_FORWARDED_ALLOW_IPS = "127.0.0.1,::1"
+
+
+def get_server_threads() -> int:
+    """MEMAI_SERVER_THREADS: requests one `memai serve` process handles at the same time
+    (its thread pool; each request holds a thread, /context for the LLM call too)."""
+    raw = os.getenv("MEMAI_SERVER_THREADS", "").strip()
+    if not raw:
+        return DEFAULT_SERVER_THREADS
+    try:
+        value = int(raw)
+    except ValueError:
+        value = 0
+    if not 1 <= value <= 1000:
+        raise RuntimeError(f"MEMAI_SERVER_THREADS must be a whole number between 1 and 1000; "
+                           f"got {raw!r}.")
+    return value
+
+
+def get_forwarded_allow_ips() -> str:
+    """MEMAI_FORWARDED_ALLOW_IPS: proxies whose X-Forwarded-For / -Proto headers are
+    trusted, as comma-separated addresses or networks, or * for any. Default: this machine."""
+    raw = os.getenv("MEMAI_FORWARDED_ALLOW_IPS", "").strip() or DEFAULT_FORWARDED_ALLOW_IPS
+    if raw == "*":
+        return raw
+    entries = [entry.strip() for entry in raw.split(",")]
+    for entry in entries:
+        try:
+            ipaddress.ip_network(entry, strict=False)
+        except ValueError:
+            raise RuntimeError(
+                "MEMAI_FORWARDED_ALLOW_IPS must be comma-separated IP addresses or networks "
+                f"(e.g. 172.16.0.0/12), or *; got {entry!r}."
+            ) from None
+    return ",".join(entries)

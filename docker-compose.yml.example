@@ -2,14 +2,17 @@
 #
 #   docker compose up -d                       PostgreSQL only, for running memai with uv
 #   docker compose --profile app up -d --build PostgreSQL, migrations, API server and worker
+#   docker compose --profile app --profile monitoring up -d --build   ...plus Prometheus
 #
-# Two database roles:
-#   postgres  superuser, for administration only (psql, backups). memai never uses it.
-#   memai     normal role that owns the memai database; memai and its migrations
-#             connect as it. Superusers skip row-level security, which keeps
-#             clients' memories apart, so memai must not connect as one.
-# The memai role and database are created by docker/postgres-init/ on the first
-# start with an empty volume. To recreate them: docker compose down -v
+# Three database roles:
+#   postgres   superuser, for administration only (psql, backups). memai never uses it.
+#   memai      normal role that owns the memai database and its tables; only
+#              migrations (`memai db upgrade`) connect as it.
+#   memai_app  runtime role for the API server, worker and admin commands: may read
+#              and write rows, but can't alter tables or turn off row-level
+#              security, which keeps clients' memories apart.
+# The roles and database are created by docker/postgres-init/ on the first start
+# with an empty volume. To recreate them: docker compose down -v
 #
 # The app profile needs four secret files next to this file (all git-ignored):
 #   signing-key.pem         token-signing key:  uv run memai signing-key generate > signing-key.pem
@@ -19,17 +22,26 @@
 # Then create the first client once:  docker compose run --rm api create-client my-agent
 # The API is at http://127.0.0.1:8282. Stop `uv run memai` first: they share the port.
 #
-# The credentials below are for local development only. In production, use a
-# managed secret for the passwords and pass the URL via MEMAI_DATABASE_URL(_FILE).
+# The credentials below are for local development only. For production, use
+# docker-compose.prod.yml.example (secrets, TLS with nginx): docs/deployment.md.
 
 # Settings shared by every memai service (same image, same database).
 x-memai: &memai
   build: .
   image: memai:local
+  # Hardened as in production: nothing in the image is written at run time.
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
   environment: &memai-env
-    MEMAI_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
+    MEMAI_DATABASE_URL: postgresql://memai_app:memai_app@postgres:5432/memai
     MEMAI_ENV: production  # refuses a superuser database role, like a real deployment
     MEMAI_BEDROCK_REGION: us-east-1
+    # Prometheus metrics at http://<service>:9464/metrics, reachable only from this
+    # compose network (the port is not published); the prometheus service scrapes them.
+    MEMAI_METRICS_PORT: 9464
+    MEMAI_METRICS_HOST: 0.0.0.0
 
 services:
   postgres:
@@ -41,6 +53,8 @@ services:
       MEMAI_DB_NAME: memai
       MEMAI_DB_USER: memai
       MEMAI_DB_PASSWORD: memai
+      MEMAI_DB_APP_USER: memai_app
+      MEMAI_DB_APP_PASSWORD: memai_app
     ports:
       - "127.0.0.1:5432:5432"  # reachable from this machine only
     volumes:
@@ -53,10 +67,14 @@ services:
       retries: 10
 
   migrate:
-    # `memai db upgrade`, once per `up`; the API server and worker wait for it.
+    # `memai db upgrade`, once per `up`, as the owner role; then grants memai_app
+    # access to the tables. The API server and worker wait for it.
     <<: *memai
     profiles: ["app"]
     command: ["db", "upgrade"]
+    environment:
+      <<: *memai-env
+      MEMAI_MIGRATION_DATABASE_URL: postgresql://memai:memai@postgres:5432/memai
     restart: "no"
     depends_on:
       postgres:
@@ -89,6 +107,7 @@ services:
       timeout: 3s
       retries: 10
     restart: unless-stopped
+    stop_grace_period: 30s  # SIGTERM lets requests in progress finish (up to 20 s)
 
   worker:
     # `memai worker`: embeds new memories. Runs separately from the API server;
@@ -105,11 +124,37 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+    healthcheck:
+      # Its metrics listener answers while the worker process runs.
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9464/metrics')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
     restart: unless-stopped
     stop_grace_period: 60s  # SIGTERM lets the memories in hand finish
 
+  prometheus:
+    # Scrapes the api and worker metrics and evaluates the alert rules in
+    # docker/prometheus/. UI at http://127.0.0.1:9090 (Alerts, Graph). Metrics are
+    # kept 15 days in a volume. To be notified of alerts, add an Alertmanager.
+    image: prom/prometheus:v3.17.0
+    profiles: ["monitoring"]
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    volumes:
+      - ./docker/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"  # reachable from this machine only; the UI has no login
+    restart: unless-stopped
+
 volumes:
   postgres-data:
+  prometheus-data:
 
 secrets:
   signing_key:

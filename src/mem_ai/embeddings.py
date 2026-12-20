@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 import httpx2 as httpx
 
-from mem_ai import config
+from mem_ai import config, metrics
 from mem_ai.bedrock import BedrockError, error_from, runtime_url
 
 # Must match memory_chunks.embedding (halfvec(1024), migration 0004).
@@ -71,6 +71,7 @@ class BedrockEmbedder:
             follow_redirects=False,
         )
 
+    @metrics.outside_call("bedrock_embed")
     def embed(self, text: str) -> Embedding:
         if not text.strip():
             raise EmbeddingError("input", "Cannot embed empty text.")
