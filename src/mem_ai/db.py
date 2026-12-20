@@ -8,7 +8,7 @@ Usage:
 Schema changes are managed with Alembic (src/mem_ai/migrations) and applied
 with `memai db upgrade`.
 
-Two roles (README: Database roles):
+Two roles (docs/guide.md: Database roles):
 - the owner of memai's tables runs migrations (MEMAI_MIGRATION_DATABASE_URL);
 - the runtime role (MEMAI_DATABASE_URL) serves requests and runs workers and admin
   commands. It may read and write rows, nothing else: it can't alter tables or turn
@@ -136,14 +136,14 @@ def role_problem(role: RoleInfo) -> str | None:
         return (
             f"Connected to the database as {role.name!r}, which is {what}. Row-level security "
             "does not apply to it, so the database would not keep clients' memories apart. "
-            "Connect as a normal role (see README: Database roles)."
+            "Connect as a normal role (see docs/guide.md: Database roles)."
         )
     if role.owns_tables:
         return (
             f"Connected to the database as {role.name!r}, which owns memai's tables and could "
             "turn off the row-level security that keeps clients' memories apart. Connect as "
             "a runtime role in MEMAI_DATABASE_URL, and as the owner only for migrations, in "
-            "MEMAI_MIGRATION_DATABASE_URL (see README: Database roles)."
+            "MEMAI_MIGRATION_DATABASE_URL (see docs/guide.md: Database roles)."
         )
     return None
 
@@ -220,7 +220,7 @@ def grant_runtime_access() -> str | None:
         if not exists:
             raise RuntimeError(
                 f"The runtime role {role!r} in MEMAI_DATABASE_URL doesn't exist. Create it "
-                "first, as an administrator (see README: Database roles)."
+                "first, as an administrator (see docs/guide.md: Database roles)."
             )
         ident = sql.Identifier(role)
         for statement in (

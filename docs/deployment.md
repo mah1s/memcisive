@@ -1,6 +1,6 @@
 # Deploying memai
 
-This guide runs memai in production on **one Linux VM with Docker Compose, behind nginx**: PostgreSQL, migrations, the API server, a worker, nginx with TLS, and Prometheus, all from [docker-compose.prod.yml.example](../docker-compose.prod.yml.example). Settings and features are described in the [README](../README.md); this guide is about running them.
+This guide runs memai in production on **one Linux VM with Docker Compose, behind nginx**: PostgreSQL, migrations, the API server, a worker, nginx with TLS, and Prometheus, all from [docker-compose.prod.yml.example](../docker-compose.prod.yml.example). Settings and features are described in the [guide](guide.md); this one is about running them in production.
 
 ```
              internet
@@ -40,7 +40,7 @@ echo "MEMAI_DOMAIN=memai.example.com" > .env                 # read by docker co
 docker compose -f docker-compose.prod.yml build
 ```
 
-`.env` here only fills in `${MEMAI_DOMAIN}` (and optionally `MEMAI_VERSION`, the image tag) in the compose file; memai's settings are in the compose file's `environment:` blocks. Review them, e.g. `MEMAI_BEDROCK_REGION`, `MEMAI_WORKER_CONCURRENCY`, `MEMAI_LLM_INFERENCE_GEO`, and add any from the README's configuration table.
+`.env` here only fills in `${MEMAI_DOMAIN}` (and optionally `MEMAI_VERSION`, the image tag) in the compose file; memai's settings are in the compose file's `environment:` blocks. Review them, e.g. `MEMAI_BEDROCK_REGION`, `MEMAI_WORKER_CONCURRENCY`, `MEMAI_LLM_INFERENCE_GEO`, and add any from the guide's [configuration table](guide.md#configuration-env).
 
 ## Secrets
 
@@ -119,7 +119,7 @@ docker compose -f docker-compose.prod.yml run --rm api llm check
 docker compose -f docker-compose.prod.yml run --rm api db status   # role memai_app, owns the tables: no
 ```
 
-Client administration works the same way: `docker compose -f docker-compose.prod.yml run --rm api <command>`, e.g. `list-clients`, `set-limits`, `usage` (see the README). These commands connect as the runtime role, like the server.
+Client administration works the same way: `docker compose -f docker-compose.prod.yml run --rm api <command>`, e.g. `list-clients`, `set-limits`, `usage` (see [Clients and API keys](guide.md#clients-and-api-keys)). These commands connect as the runtime role, like the server.
 
 **What the hardening means.** memai's containers have a read-only root filesystem (only `/tmp` is writable, in memory), no Linux capabilities, and can't gain privileges; they run as user 10001. The image contains memai and its dependencies only, without build tools. If you add something that needs to write files, give it a volume or tmpfs instead of lifting `read_only`.
 
@@ -139,8 +139,8 @@ As the deploy user's crontab (`crontab -e`):
 ```
 
 - **Copy backups off the VM**, encrypted (they contain every client's memories, and `roles.sql` the password hashes): e.g. `age` or `gpg`, then to object storage with its own retention. A backup only on the VM is lost with the VM.
-- **Point-in-time recovery** (losing seconds instead of up to a day) needs WAL archiving with pgBackRest or WAL-G, or a managed PostgreSQL instead of the `postgres` container; see README: Backups.
-- Restoring: README: Backups. Run the [restore drill](../scripts/restore-drill.sh) by hand after setting up backups, and restore onto a separate machine now and then.
+- **Point-in-time recovery** (losing seconds instead of up to a day) needs WAL archiving with pgBackRest or WAL-G, or a managed PostgreSQL instead of the `postgres` container; see [Backups](guide.md#backups).
+- Restoring: see [Backups](guide.md#backups). Run the [restore drill](../scripts/restore-drill.sh) by hand after setting up backups, and restore onto a separate machine now and then.
 
 ## Monitoring
 
@@ -165,11 +165,11 @@ docker compose -f docker-compose.prod.yml up -d
 
 ## Scaling
 
-One API container handles about 45 `/context` or 180 search requests per second with the default 100 threads (README: Capacity); embedding throughput grows with workers.
+One API container handles about 45 `/context` or 180 search requests per second with the default 100 threads ([Capacity](guide.md#capacity)); embedding throughput grows with workers.
 
 - **More workers:** `docker compose -f docker-compose.prod.yml up -d --scale worker=3`. Prometheus finds them by itself.
 - **More API containers:** `up -d --scale api=2`, then `docker compose -f docker-compose.prod.yml exec nginx nginx -s reload` (nginx reads the API addresses when it starts or reloads). Per-client rate limits count per container, so a client can get up to that many times its limit.
-- **Database connections:** each memai process opens up to `MEMAI_DB_POOL_SIZE` (10) plus, for a worker, one for notifications; PostgreSQL allows 100 by default. Beyond a few containers, put PgBouncer in front (README: PgBouncer) or raise `max_connections`.
+- **Database connections:** each memai process opens up to `MEMAI_DB_POOL_SIZE` (10) plus, for a worker, one for notifications; PostgreSQL allows 100 by default. Beyond a few containers, put PgBouncer in front ([PgBouncer](guide.md#pgbouncer)) or raise `max_connections`.
 - **Beyond one VM:** move PostgreSQL to a managed service first (backups, point-in-time recovery, failover), then run API and worker containers on several VMs behind a load balancer. The same image and settings apply.
 
 ## Rotating secrets
@@ -180,7 +180,7 @@ One API container handles about 45 `/context` or 180 search requests per second 
 | **Bedrock keys** | Create a new key in the AWS console, replace the file (`bedrock-api-key-api` or `-worker`), `up -d --force-recreate api` (or `worker`), check with `bedrock check --all`, then revoke the old key. Keys expire: note the date and rotate before it. |
 | **Anthropic key** | Create a new key, replace `anthropic-api-key`, `up -d --force-recreate api`, check with `llm check`, revoke the old one. |
 | **Database passwords** | As the superuser, `ALTER ROLE memai_app PASSWORD '…'` (via `docker compose exec postgres psql -U postgres`), then write the same password into `memai-app-db-password` and `database-url`, and `up -d --force-recreate api worker`. The same for `memai` with `memai-db-password` and `migration-database-url`. |
-| **Client API keys** | `rotate-key ID`, then `revoke-old-keys ID` once the client switched (README: Clients and API keys). |
+| **Client API keys** | `rotate-key ID`, then `revoke-old-keys ID` once the client switched ([Clients and API keys](guide.md#clients-and-api-keys)). |
 | **TLS certificate** | Automatic (certbot); check with `sudo certbot renew --dry-run`. |
 
 Replaced secret files must keep mode 444 (`chmod 444 secrets/*`).
@@ -209,6 +209,6 @@ Before going live:
 - [ ] Nightly backups run, are copied off the VM encrypted, and the restore drill passes.
 - [ ] `prune-usage` is scheduled.
 - [ ] Prometheus shows all targets up; an Alertmanager delivers alerts; an outside uptime check watches `/ready`.
-- [ ] Rate limits and quotas fit your clients (`set-limits`; README: Limits).
+- [ ] Rate limits and quotas fit your clients (`set-limits`; [Limits](guide.md#limits)).
 - [ ] The Cohere Rerank quota in us-east-1 has been raised for your traffic.
 - [ ] Data processing is understood: memory text goes to Bedrock in `MEMAI_BEDROCK_REGION` and to Anthropic for condensing (`MEMAI_LLM_INFERENCE_GEO`).

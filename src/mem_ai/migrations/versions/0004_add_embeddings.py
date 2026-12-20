@@ -12,7 +12,7 @@
   model. Isolated per client like memories.
 
 pgvector must already be installed in the database by a superuser (memai's
-role can't create it; see README: Database roles).
+role can't create it; see docs/guide.md: Database roles).
 
 Revision ID: 0004
 Revises: 0003
@@ -37,7 +37,7 @@ def _require_pgvector() -> None:
     if not installed:
         raise RuntimeError(
             "The pgvector extension is not installed in this database. A superuser must "
-            "run: CREATE EXTENSION vector;  (see README: Database roles)"
+            "run: CREATE EXTENSION vector;  (see docs/guide.md: Database roles)"
         )
 
 

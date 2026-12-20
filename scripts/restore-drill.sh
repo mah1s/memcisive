@@ -10,7 +10,7 @@
 #
 # Environment: MEMAI_DB_NAME (memai), MEMAI_DB_USER (memai, the owner),
 # MEMAI_DB_APP_USER (memai_app, the runtime role), POSTGRES_USER (postgres).
-# A real drill also restores onto another server; see README: Backups.
+# A real drill also restores onto another server; see docs/guide.md: Backups.
 set -euo pipefail
 
 DB="${MEMAI_DB_NAME:-memai}"

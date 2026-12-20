@@ -1,4 +1,4 @@
-# memai alert rules (README: Metrics). Prometheus evaluates them and shows them at
+# memai alert rules (docs/guide.md: Metrics). Prometheus evaluates them and shows them at
 # http://127.0.0.1:9090/alerts; to be notified, add an Alertmanager.
 
 groups:
