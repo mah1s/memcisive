@@ -12,6 +12,7 @@ The detailed reference for memcisive: every setting, the API, limits, embeddings
 - [Signing keys](#signing-keys)
 - [Endpoints](#endpoints)
   - [Errors](#errors)
+- [Python client](#python-client)
 - [Limits](#limits)
 - [Logs](#logs)
 - [Metrics](#metrics)
@@ -254,6 +255,16 @@ Every error response has the same shape:
 | 503 | `service_unavailable` | Database unreachable. Includes `Retry-After`. |
 
 Authentication is checked before the request body, so unauthenticated callers get `401`, never `422`.
+
+## Python client
+
+`memcisive-client` (in [`sdk/python`](../sdk/python/README.md), Python 3.11+, only dependency httpx2) wraps the API for agents. It isn't on PyPI yet: build it with `uv build --package memcisive-client` and install the wheel.
+
+- **Tokens:** it exchanges the API key for an access token, renews it a minute before it expires, and after a `401 invalid_token` (for example after a signing-key rotation) gets a new one and tries once more.
+- **Retries:** up to 3 retries of `rate_limited`, 502, 503, 504 and requests without a response, waiting as `Retry-After` asks (it raises at once if that is over 60 s), otherwise 0.5 s, 1 s, 2 s, … with jitter. `quota_exceeded` and other errors are never retried.
+- **Idempotency:** every `add` sends an `Idempotency-Key` (generated unless you pass one) and sends the same key on retries, so a retry never stores a memory twice.
+- **Errors:** one exception class per error code (`AuthenticationError`, `QuotaExceededError`, …), each with `code`, `details` and the `request_id` that appears in the [logs](#logs).
+- **Sync and async:** `Memcisive` and `AsyncMemcisive` have the same calls: `add`, `get`, `delete`, `list` (pages automatically), `list_page`, `search` and `context`.
 
 ## Limits
 

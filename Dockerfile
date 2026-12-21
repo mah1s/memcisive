@@ -23,6 +23,8 @@ ENV UV_COMPILE_BYTECODE=1 \
 WORKDIR /app
 # Dependencies first, so code changes don't reinstall them.
 COPY pyproject.toml uv.lock ./
+# The SDK is a workspace member: uv reads its pyproject.toml, but doesn't install it.
+COPY sdk/python/pyproject.toml ./sdk/python/
 RUN uv sync --locked --no-dev --no-install-project
 # Then memcisive itself, as a regular (not editable) package: the runtime needs no src/.
 COPY README.md ./

@@ -26,5 +26,12 @@ build-backend = "uv_build"
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
+    "memcisive-client",
     "testcontainers[postgres]>=4.15.0",
 ]
+
+[tool.uv.workspace]
+members = ["sdk/python"]
+
+[tool.uv.sources]
+memcisive-client = { workspace = true }

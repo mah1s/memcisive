@@ -70,6 +70,20 @@ curl -X POST localhost:8282/v1/memories/context -H "Authorization: Bearer $ACCES
 
 The full API, including listing, deleting, idempotent retries and errors, is described in [Endpoints](docs/guide.md#endpoints).
 
+### From Python
+
+The [Python client](sdk/python/README.md) (`memcisive-client`, Python 3.11+) exchanges the API key for tokens and renews them, retries safely, and comes in sync and async versions:
+
+```python
+from memcisive_client import Memcisive
+
+with Memcisive() as mc:  # reads MEMCISIVE_API_KEY and MEMCISIVE_BASE_URL (http://127.0.0.1:8282)
+    mc.memories.add("The user is allergic to peanuts.")
+    print(mc.memories.context("What should I know before booking dinner?").context)
+```
+
+[examples/agent_loop.py](examples/agent_loop.py) shows an agent that fetches context before each reply and stores what it learns afterwards.
+
 ## Running in Docker
 
 Docker Compose can also run the whole service: PostgreSQL, the migrations, the API server, a worker and, optionally, Prometheus. The memcisive services start only with the `app` profile, so a plain `docker compose up -d` still starts PostgreSQL alone.
@@ -91,7 +105,7 @@ Stop `uv run memcisive` first, because the containerized API server uses the sam
 uv run pytest
 ```
 
-Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. They never call Bedrock or the LLM, so no keys are needed. To run them against an existing database instead, see [Tests against your own database](docs/guide.md#tests-against-your-own-database).
+Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. They never call Bedrock or the LLM, so no keys are needed. The same run covers the Python client: its unit tests (`sdk/python/tests`, no Docker needed) and its contract tests against the real server (`tests/test_sdk_contract.py`), which also check that the client's models and parameters match the API's OpenAPI schema. To run them against an existing database instead, see [Tests against your own database](docs/guide.md#tests-against-your-own-database).
 
 ## Documentation
 
@@ -100,4 +114,5 @@ Tests run against a real PostgreSQL started automatically in Docker (via testcon
   - Access: [authentication](docs/guide.md#authentication), [clients and API keys](docs/guide.md#clients-and-api-keys), [signing keys](docs/guide.md#signing-keys) and [limits and quotas](docs/guide.md#limits).
   - The API: [endpoints and errors](docs/guide.md#endpoints), [embeddings and quality evaluation](docs/guide.md#embeddings) and [failures and fallbacks](docs/guide.md#when-bedrock-or-the-llm-fails).
   - Operations: [logs](docs/guide.md#logs), [metrics and alerts](docs/guide.md#metrics), [capacity and load testing](docs/guide.md#capacity), [Docker](docs/guide.md#docker), [database roles](docs/guide.md#database-roles), [PgBouncer](docs/guide.md#pgbouncer), [backups](docs/guide.md#backups) and [retention](docs/guide.md#retention).
+- **[Python client](sdk/python/README.md)**: `memcisive-client`, its calls, errors and retries.
 - **[Deployment guide](docs/deployment.md)**: running memcisive in production on one VM with Docker Compose and nginx with TLS, from secrets and certificates to routine jobs, upgrades, scaling, secret rotation and a production checklist.

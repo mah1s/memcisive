@@ -16,6 +16,8 @@ Every table is emptied before each test, so tests never see each other's data.
 
 import logging
 import os
+import threading
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -24,6 +26,7 @@ import psycopg
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+import uvicorn
 from fastapi.testclient import TestClient
 
 from memcisive import db, limits, logs
@@ -33,6 +36,7 @@ from memcisive.memories.query import close_query_embedders
 from memcisive.rerank import close_process_rerankers
 from memcisive.auth import get_client_store
 from memcisive.main import create_app
+from memcisive.server import server_config
 
 POSTGRES_IMAGE = "pgvector/pgvector:pg17"
 TEST_OWNER_ROLE = "memcisive_owner"  # owns the database; runs migrations
@@ -301,3 +305,22 @@ def get_token(client, api_key: str, scope: str | None = None) -> str:
 
 def add_memory(client, token: str, payload=None):
     return client.post("/v1/memories", json=payload or {"content": "hello"}, headers=bearer(token))
+
+
+class RunningServer:
+    """The app on a real uvicorn server in a thread, on a free port."""
+
+    def __init__(self, app) -> None:
+        self.server = uvicorn.Server(server_config(app, "127.0.0.1", 0))
+        self.thread = threading.Thread(target=self.server.run, daemon=True)
+        self.thread.start()
+        for _ in range(200):
+            if self.server.started:
+                break
+            time.sleep(0.02)
+        port = self.server.servers[0].sockets[0].getsockname()[1]
+        self.url = f"http://127.0.0.1:{port}"
+
+    def stop(self) -> None:
+        self.server.should_exit = True  # what SIGTERM does
+        self.thread.join(timeout=30)
