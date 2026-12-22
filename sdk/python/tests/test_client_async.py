@@ -115,3 +115,13 @@ async def test_own_http_client_is_closed_and_a_given_one_is_not():
         pass
     assert not given.is_closed
     await given.aclose()
+
+
+async def test_unsendable_header_is_not_retried(make_async_client, clock):
+    from memcisive_client import MemcisiveError
+
+    async with make_async_client() as mc:
+        with pytest.raises(MemcisiveError) as caught:
+            await mc.memories.add("x", idempotency_key="bad\nkey")
+    assert caught.value.__cause__ is None and "bad\nkey" not in str(caught.value)
+    assert clock.sleeps == []

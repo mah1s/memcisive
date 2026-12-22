@@ -377,3 +377,17 @@ def test_base_url_prefix_is_kept(server):
         with pytest.raises(AuthenticationError):  # the fake server doesn't know the prefix
             mc.memories.list_page()
     assert str(server.requests[0].url) == "https://proxy.test/memcisive/v1/auth/token"
+
+
+def test_unsendable_header_is_not_retried_and_not_echoed(make_client, server, clock):
+    from memcisive_client import MemcisiveError
+
+    mc = make_client()
+    with pytest.raises(MemcisiveError) as caught:
+        mc.memories.add("x", idempotency_key="secret-ish\nvalue")
+    error = caught.value
+    assert type(error) is MemcisiveError
+    assert "secret-ish" not in str(error) and "header value is invalid" in str(error)
+    assert error.__cause__ is None and error.__context__ is None  # the chain quotes the header
+    assert clock.sleeps == []
+    assert server.requests_to(MEMORIES) == []

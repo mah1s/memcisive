@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from memcisive_client.models import (
 T = TypeVar("T")
 
 API_KEY_PREFIX = "memcisive_"
+_API_KEY_PATTERN = re.compile(r"memcisive_[A-Za-z0-9_-]+")  # the prefix + URL-safe base64
 ENV_API_KEY = "MEMCISIVE_API_KEY"
 ENV_BASE_URL = "MEMCISIVE_BASE_URL"
 
@@ -77,6 +79,12 @@ def resolve_settings(
         raise errors.ConfigurationError(
             f"The API key must start with {API_KEY_PREFIX!r}; create one with "
             "`memcisive create-client`. (Access tokens are obtained by the client itself.)"
+        )
+    if not _API_KEY_PATTERN.fullmatch(api_key):
+        # Never echo the key: this message may end up in logs.
+        raise errors.ConfigurationError(
+            "The API key contains characters an API key never has (e.g. a space or a "
+            "line break); check how it was copied."
         )
 
     base_url = base_url if base_url is not None else environ.get(ENV_BASE_URL)
@@ -311,6 +319,16 @@ def connection_error(exc: Exception, request_id: str, timed_out: bool) -> errors
             f"Could not reach the server ({type(exc).__name__}: {exc})", request_id=request_id)
     error.__cause__ = exc
     return error
+
+
+def unsendable_request(exc: Exception, request_id: str) -> errors.MemcisiveError:
+    """The HTTP library refused to send the request (e.g. a line break in a header
+    value). Not retried. Its message and the original exception are left out: they
+    quote the header, which may be the API key."""
+    return errors.MemcisiveError(
+        f"The request could not be sent: a header value is invalid ({type(exc).__name__}, "
+        f"request id {request_id}). Check the idempotency key and the API key."
+    )
 
 
 # ---- retries and tokens -----------------------------------------------------------

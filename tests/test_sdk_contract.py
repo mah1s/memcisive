@@ -31,6 +31,7 @@ from memcisive_client import (
     AuthenticationError,
     IdempotencyConflictError,
     Memcisive,
+    MemcisiveError,
     NotFoundError,
     PermissionDeniedError,
     QuotaExceededError,
@@ -163,6 +164,16 @@ def test_errors_from_the_server(connect, store):
     narrowed = connect("alice", scopes=["memory:read"])
     with pytest.raises(PermissionDeniedError):
         narrowed.memories.add("x")
+
+
+def test_unsendable_header_leaks_nothing(connect):
+    """Over the real transport, a line break in a header is refused before sending; the
+    error must not quote the header (with the API key, it would leak the key)."""
+    mc = connect()
+    with pytest.raises(MemcisiveError) as caught:
+        mc.memories.add("x", idempotency_key="abc\ndef")
+    assert type(caught.value) is MemcisiveError
+    assert "abc" not in str(caught.value) and caught.value.__cause__ is None
 
 
 def test_invalid_api_key(running):

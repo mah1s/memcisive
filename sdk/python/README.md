@@ -92,7 +92,8 @@ server's logs):
 | `ServiceUnavailableError` / `ServerError` | 503 / other 5xx |
 | `BadRequestError` | other 4xx, e.g. 413 |
 | `APIConnectionError` / `APITimeoutError` | no response |
-| `ConfigurationError` | missing or invalid settings, raised when the client is created |
+| `ConfigurationError` | missing or invalid settings (e.g. a malformed API key), raised when the client is created |
+| `MemcisiveError` itself | the request could not be sent, e.g. a line break in your `idempotency_key`; not retried |
 
 ## Retries
 

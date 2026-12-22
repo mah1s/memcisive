@@ -341,3 +341,16 @@ def test_invalidate_only_forgets_the_same_token():
     assert cache.current() == "new"
     cache.invalidate("new")
     assert cache.current() is None
+
+
+@pytest.mark.parametrize("bad_key", ["memcisive_abc\nmemcisive_", "memcisive_ab cd",
+                                     "memcisive_abc\x00", "memcisive_ä", "memcisive_"])
+def test_malformed_keys_are_refused_without_echoing_them(bad_key):
+    with pytest.raises(errors.ConfigurationError) as caught:
+        settings(api_key=bad_key)
+    assert bad_key.strip() not in str(caught.value) or bad_key.strip() == "memcisive_"
+    assert "abc" not in str(caught.value) and "ab cd" not in str(caught.value)
+
+
+def test_surrounding_whitespace_is_tolerated():
+    assert settings(api_key=f"  {KEY}\n").api_key == KEY  # e.g. read from a file

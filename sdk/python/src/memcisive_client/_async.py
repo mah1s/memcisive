@@ -87,6 +87,8 @@ class AsyncMemcisive:
                              **_core.request_headers(call, credential, request_id)},
                     timeout=self._timeout,
                 )
+            except httpx2.LocalProtocolError as exc:  # never sent: not retried
+                error = _core.unsendable_request(exc, request_id)
             except httpx2.TransportError as exc:
                 error = _core.connection_error(exc, request_id,
                                                isinstance(exc, httpx2.TimeoutException))

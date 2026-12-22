@@ -87,6 +87,9 @@ class FakeServer:
         self.lost[path] += count
 
     def handle(self, request: httpx2.Request) -> httpx2.Response:
+        for name, value in request.headers.raw:
+            if b"\n" in value or b"\r" in value:  # as h11 does in the real transport
+                raise httpx2.LocalProtocolError(f"Illegal header value {value!r}", request=request)
         path = request.url.path
         scripted = bool(self.scripts[path])
         response = self._handle(request)
