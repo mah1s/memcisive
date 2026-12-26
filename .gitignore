@@ -32,5 +32,6 @@ auth.db-shm
 docker-compose.yml
 docker-compose.prod.yml
 
-# Local design notes
+# Local notes (design record, maintainer how-to)
 design-local.md
+howto-local.md

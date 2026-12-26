@@ -128,10 +128,13 @@ def test_requests_are_counted_by_route_template_and_status(api, token):
 
 
 def test_labels_never_hold_client_ids_or_queries(api, token):
-    add_memory(api, token, {"content": "secret-tea-7731"})
-    api.post("/v1/memories/search", json={"query": "where is 7731"}, headers=bearer(token))
+    # Markers of letters: digits would also match by chance inside metric values, such as
+    # timestamps (1.79828961773...e+09 once contained "7731").
+    add_memory(api, token, {"content": "secret-tea-qzvxk"})
+    api.post("/v1/memories/search", json={"query": "where is qzvxk"}, headers=bearer(token))
     text = generate_latest(REGISTRY).decode()
-    assert "alice-7f3c" not in text and "7731" not in text
+    assert "alice-7f3c" not in text
+    assert "qzvxk" not in text
 
 
 # ---- search and context -----------------------------------------------------------------------

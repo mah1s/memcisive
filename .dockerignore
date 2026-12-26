@@ -4,5 +4,6 @@
 !uv.lock
 !README.md
 !src/
+!sdk/python/pyproject.toml
 **/__pycache__
 **/*.py[oc]

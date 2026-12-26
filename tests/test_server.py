@@ -9,9 +9,8 @@ import anyio
 import anyio.to_thread
 import httpx2 as httpx
 import pytest
-import uvicorn
 
-from conftest import add_memory, bearer, get_token
+from conftest import RunningServer, add_memory, bearer, get_token
 from fakes import ConceptEmbedder, FakeLLM, FakeReranker
 from memcisive import config, db, server
 from memcisive.main import check_startup, create_app
@@ -164,23 +163,6 @@ def test_limit_counts_every_chunk():
 
 
 # ---- a real server -------------------------------------------------------------------------
-
-
-class RunningServer:
-    def __init__(self, app) -> None:
-        self.server = uvicorn.Server(server_config(app, "127.0.0.1", 0))
-        self.thread = threading.Thread(target=self.server.run, daemon=True)
-        self.thread.start()
-        for _ in range(200):
-            if self.server.started:
-                break
-            time.sleep(0.02)
-        port = self.server.servers[0].sockets[0].getsockname()[1]
-        self.url = f"http://127.0.0.1:{port}"
-
-    def stop(self) -> None:
-        self.server.should_exit = True  # what SIGTERM does
-        self.thread.join(timeout=30)
 
 
 @pytest.fixture

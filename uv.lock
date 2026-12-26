@@ -6,6 +6,12 @@ resolution-markers = [
     "platform_python_implementation == 'PyPy'",
 ]
 
+[manifest]
+members = [
+    "memcisive",
+    "memcisive-client",
+]
+
 [[package]]
 name = "alembic"
 version = "1.20.1"
@@ -455,6 +461,7 @@ dependencies = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "memcisive-client" },
     { name = "pytest" },
     { name = "testcontainers" },
 ]
@@ -474,9 +481,29 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "memcisive-client", editable = "sdk/python" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "testcontainers", extras = ["postgres"], specifier = ">=4.15.0" },
 ]
+
+[[package]]
+name = "memcisive-client"
+version = "0.1.0"
+source = { editable = "sdk/python" }
+dependencies = [
+    { name = "httpx2" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "pytest" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "httpx2", specifier = ">=2.18.1" }]
+
+[package.metadata.requires-dev]
+dev = [{ name = "pytest", specifier = ">=9.2.0" }]
 
 [[package]]
 name = "opentelemetry-api"
