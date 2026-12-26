@@ -354,3 +354,12 @@ def test_malformed_keys_are_refused_without_echoing_them(bad_key):
 
 def test_surrounding_whitespace_is_tolerated():
     assert settings(api_key=f"  {KEY}\n").api_key == KEY  # e.g. read from a file
+
+
+def test_version_matches_the_package_metadata():
+    # __version__ (used in the User-Agent) and pyproject.toml must be bumped together.
+    from importlib.metadata import version
+
+    from memcisive_client import __version__
+
+    assert version("memcisive-client") == __version__

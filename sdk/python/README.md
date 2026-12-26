@@ -1,6 +1,6 @@
 # memcisive-client
 
-Python client for [memcisive](../../README.md), memory for AI agents. Python 3.11 or newer;
+Python client for [memcisive](https://github.com/mah1s/memcisive), memory for AI agents. Python 3.11 or newer;
 its only dependency is [httpx2](https://pypi.org/project/httpx2/).
 
 ```python

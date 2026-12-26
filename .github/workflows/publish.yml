@@ -1,0 +1,116 @@
+# Publish the Python SDK (memcisive-client) to PyPI.
+#
+#   Tag sdk-vX.Y.Z on main  → CI → PyPI → GitHub release with the files
+#   Run manually (Actions)  → CI → TestPyPI (a rehearsal; any branch)
+#
+# Uses PyPI trusted publishing (OpenID Connect): no API token is stored. One-time setup
+# on pypi.org / test.pypi.org (pending publisher: owner mah1s, repository memcisive,
+# workflow publish.yml, environment pypi / testpypi) and the two GitHub environments
+# is described in howto-local.md.
+
+name: Publish SDK
+
+on:
+  push:
+    tags: ["sdk-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-${{ github.ref }}
+  cancel-in-progress: false # never stop a publish half-way
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  check:
+    name: Check the release
+    needs: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # to check that the tag is on main
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-dist
+          path: dist/
+      - name: Tag, version and files agree
+        if: github.event_name == 'push'
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("sdk/python/pyproject.toml", "rb"))["project"]["version"])')
+          echo "tag $TAG, sdk/python/pyproject.toml $version"
+          [ "$TAG" = "sdk-v$version" ] || { echo "The tag must be sdk-v$version"; exit 1; }
+          ls "dist/memcisive_client-$version-py3-none-any.whl" "dist/memcisive_client-$version.tar.gz"
+      - name: The tagged commit is on main
+        if: github.event_name == 'push'
+        run: |
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main \
+            || { echo "Tag a commit that is on main (merge the PR first)"; exit 1; }
+
+  testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/memcisive-client
+    permissions:
+      id-token: write # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true # rehearsals may repeat a version
+
+  pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'push'
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/p/memcisive-client
+    permissions:
+      id-token: write # trusted publishing (and attestations)
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  release:
+    name: GitHub release
+    needs: pypi
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write # create the release
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-dist
+          path: dist/
+      - name: Create the release with the files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "memcisive-client ${TAG#sdk-v}" --generate-notes \
+            --notes "Install: \`pip install memcisive-client==${TAG#sdk-v}\`"

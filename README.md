@@ -1,5 +1,7 @@
 # memcisive: memory for AI agents
 
+[![CI](https://github.com/mah1s/memcisive/actions/workflows/ci.yml/badge.svg)](https://github.com/mah1s/memcisive/actions/workflows/ci.yml)
+
 memcisive serves as memory for AI agents. An agent stores what it learns as short texts ("memories"), then finds them again by meaning or asks for a condensed summary of the ones relevant to a question, ready to put in its prompt.
 
 - **Private per client.** Each agent (client) has its own API key and sees only its own memories. memcisive filters every query by client, and PostgreSQL row-level security enforces the same rule inside the database.
@@ -106,6 +108,8 @@ uv run pytest
 ```
 
 Tests run against a real PostgreSQL started automatically in Docker (via testcontainers), so Docker must be running. They never call Bedrock or the LLM, so no keys are needed. The same run covers the Python client: its unit tests (`sdk/python/tests`, no Docker needed) and its contract tests against the real server (`tests/test_sdk_contract.py`), which also check that the client's models and parameters match the API's OpenAPI schema. To run them against an existing database instead, see [Tests against your own database](docs/guide.md#tests-against-your-own-database).
+
+GitHub Actions runs the same tests on every push and pull request, plus the client's unit tests against its built wheel on Python 3.11 to 3.15 and the Docker image build.
 
 ## Documentation
 

@@ -1,0 +1,94 @@
+# Tests, the SDK on every supported Python, and the Docker image.
+# Also called by publish.yml, so a release runs exactly these checks first and
+# publishes the SDK files built here (artifact "sdk-dist").
+
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    name: Tests (server, SDK, contract)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      # Python 3.15 from .python-version; Postgres via testcontainers on the runner's Docker.
+      # No Bedrock or Anthropic keys: the tests use fakes.
+      - run: uv sync --locked
+      - run: uv run pytest -q
+
+  sdk-build:
+    name: Build the SDK
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv build --package memcisive-client --out-dir dist
+      - name: Check the files
+        run: |
+          uvx twine check --strict dist/*
+          # The wheel holds the package and its metadata, nothing else.
+          if unzip -Z1 dist/*.whl | grep -v -E '^memcisive_client/|^memcisive_client-[^/]+\.dist-info/'; then
+            echo "Unexpected files in the wheel (listed above)"; exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-dist
+          path: dist/
+          if-no-files-found: error
+
+  sdk-wheel:
+    name: SDK wheel on Python ${{ matrix.python }}
+    needs: sdk-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.12", "3.13", "3.14", "3.15"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: sdk-dist
+          path: dist/
+      # The unit tests against the built wheel, outside the workspace (whose server
+      # needs Python 3.15), as users install it.
+      - run: >
+          uv run --isolated --no-project --python ${{ matrix.python }}
+          --with dist/*.whl --with pytest --with anyio
+          pytest -q -p no:cacheprovider sdk/python/tests
+
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: docker build --tag memcisive:ci .
+      - run: docker run --rm memcisive:ci --help
