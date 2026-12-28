@@ -32,15 +32,23 @@ Contents: [Requirements](#requirements) · [Install](#install) · [Secrets](#sec
 
 ## Install
 
+Deploy a **release**, not the latest commit: releases are the repository's `v…` tags, listed on the [releases page](https://github.com/mah1s/memcisive/releases) with their notes. (Tags starting `sdk-v` are releases of the Python client, not of the server.) Here the release is `v0.1.0`; use the newest one.
+
 ```sh
 sudo mkdir -p /srv/memcisive && sudo chown "$USER" /srv/memcisive
-git clone <your memcisive repository> /srv/memcisive && cd /srv/memcisive
+git clone --branch v0.1.0 https://github.com/mah1s/memcisive.git /srv/memcisive
+cd /srv/memcisive
 cp docker-compose.prod.yml.example docker-compose.prod.yml   # git-ignored: your changes stay yours
-echo "MEMCISIVE_DOMAIN=memcisive.example.com" > .env         # read by docker compose itself
-docker compose -f docker-compose.prod.yml build
+cat > .env <<'EOF'                                            # read by docker compose itself
+MEMCISIVE_DOMAIN=memcisive.example.com
+MEMCISIVE_VERSION=0.1.0
+EOF
+docker compose -f docker-compose.prod.yml build              # builds the image memcisive:0.1.0
 ```
 
-`.env` here only fills in `${MEMCISIVE_DOMAIN}` (and optionally `MEMCISIVE_VERSION`, the image tag) in the compose file; memcisive's settings are in the compose file's `environment:` blocks. Review them, e.g. `MEMCISIVE_BEDROCK_REGION`, `MEMCISIVE_WORKER_CONCURRENCY`, `MEMCISIVE_LLM_INFERENCE_GEO`, and add any from the guide's [configuration table](guide.md#configuration-env).
+The clone is the release's files, not just a download: [upgrades](#upgrading-memcisive) and rollbacks switch to another tag, and git shows what changed between releases. Everything you add in this directory (`.env`, `docker-compose.prod.yml`, `secrets/`, `acme/`, `backups/`) is ignored by git, so switching releases never touches it; `git status` stays clean.
+
+`.env` here only fills in `${MEMCISIVE_DOMAIN}` and `${MEMCISIVE_VERSION}` in the compose file. Set `MEMCISIVE_VERSION` to the release you checked out: the image is tagged with it, so after an upgrade the previous release's image is still there for a rollback. memcisive's settings are in the compose file's `environment:` blocks. Review them, e.g. `MEMCISIVE_BEDROCK_REGION`, `MEMCISIVE_WORKER_CONCURRENCY`, `MEMCISIVE_LLM_INFERENCE_GEO`, and add any from the guide's [configuration table](guide.md#configuration-env).
 
 ## Secrets
 
@@ -151,17 +159,33 @@ As the deploy user's crontab (`crontab -e`):
 
 ## Upgrading memcisive
 
+Upgrade from one release to another, e.g. `v0.1.0` to `v0.2.0`. First read the new release's notes on the [releases page](https://github.com/mah1s/memcisive/releases), and those of any release in between: they say what changed, which migrations run, and what you have to do (an **Upgrade** section).
+
 ```sh
 cd /srv/memcisive
-docker compose -f docker-compose.prod.yml exec -T postgres pg_dump -U postgres -Fc memcisive > backups/before-upgrade-$(date -u +%F).dump
-git pull
+git fetch --tags
+git diff v0.1.0 v0.2.0 -- docker-compose.prod.yml.example   # copy these changes into docker-compose.prod.yml
+docker compose -f docker-compose.prod.yml exec -T postgres pg_dump -U postgres -Fc memcisive > backups/before-v0.2.0.dump
+git switch --detach v0.2.0
+sed -i 's/^MEMCISIVE_VERSION=.*/MEMCISIVE_VERSION=0.2.0/' .env
 docker compose -f docker-compose.prod.yml build
+docker compose -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.prod.yml run --rm api db status   # schema at the new version
+```
+
+**Your compose file is a copy.** New settings, services or changed options in a release arrive in `docker-compose.prod.yml.example`, never in your `docker-compose.prod.yml`, so bring them over using the `git diff` above. Everything else the containers use (the nginx template, the Prometheus configuration and alerts, the database init script, the scripts) is in the repository and changes with the release.
+
+`up -d` recreates the changed containers: `migrate` runs first, then the API server and worker restart. Requests in progress finish (up to 20 s); with one API container, new connections get nginx's `503 service_unavailable` for the few seconds the API takes to start, so clients should retry on 503. The release notes mention migrations that take long on big tables.
+
+**Rolling back** to the previous release, e.g. after a failed check:
+
+```sh
+git switch --detach v0.1.0
+sed -i 's/^MEMCISIVE_VERSION=.*/MEMCISIVE_VERSION=0.1.0/' .env   # its image is still there: no build needed
 docker compose -f docker-compose.prod.yml up -d
 ```
 
-`up -d` recreates the changed containers: `migrate` runs first, then the API server and worker restart. Requests in progress finish (up to 20 s); with one API container, new connections get nginx's `503 service_unavailable` for the few seconds the API takes to start, so clients should retry on 503. Read the release notes for migrations that take long on big tables.
-
-**Rolling back** code is `git checkout <previous>` and the same build and `up`. A migration can't always be undone safely: if the upgrade changed the schema, restore the backup taken before it.
+Undo any changes you made to `docker-compose.prod.yml` for the new release too. A migration can't always be undone: if the release changed the schema (the notes say so), restore the backup taken before the upgrade instead of only switching back. Old images take disk space; remove the ones you no longer need with `docker image rm memcisive:<version>`.
 
 ## Scaling
 
@@ -176,7 +200,7 @@ One API container handles about 45 `/context` or 180 search requests per second 
 
 | Secret | How |
 |---|---|
-| **Signing key** | `docker run --rm --network none memcisive:local signing-key generate 2>/dev/null > secrets/new-signing-key.pem`. Rename the current `signing-key.pem` to `previous-signing-keys.pem` and the new one to `signing-key.pem`. In the compose file, use the commented `previous_signing_keys` lines: the `MEMCISIVE_PREVIOUS_SIGNING_KEYS_FILE` setting and `secrets:` list of `api`, and the secret's definition at the end. `up -d`. Old tokens stay valid until they expire (15 minutes by default); after that, undo the compose changes, delete the previous key and `up -d`. |
+| **Signing key** | `docker run --rm --network none memcisive:$(sed -n 's/^MEMCISIVE_VERSION=//p' .env) signing-key generate 2>/dev/null > secrets/new-signing-key.pem` (the running release's image). Rename the current `signing-key.pem` to `previous-signing-keys.pem` and the new one to `signing-key.pem`. In the compose file, use the commented `previous_signing_keys` lines: the `MEMCISIVE_PREVIOUS_SIGNING_KEYS_FILE` setting and `secrets:` list of `api`, and the secret's definition at the end. `up -d`. Old tokens stay valid until they expire (15 minutes by default); after that, undo the compose changes, delete the previous key and `up -d`. |
 | **Bedrock keys** | Create a new key in the AWS console, replace the file (`bedrock-api-key-api` or `-worker`), `up -d --force-recreate api` (or `worker`), check with `bedrock check --all`, then revoke the old key. Keys expire: note the date and rotate before it. |
 | **Anthropic key** | Create a new key, replace `anthropic-api-key`, `up -d --force-recreate api`, check with `llm check`, revoke the old one. |
 | **Database passwords** | As the superuser, `ALTER ROLE memcisive_app PASSWORD '…'` (via `docker compose exec postgres psql -U postgres`), then write the same password into `memcisive-app-db-password` and `database-url`, and `up -d --force-recreate api worker`. The same for `memcisive` with `memcisive-db-password` and `migration-database-url`. |
@@ -193,12 +217,13 @@ The [Dockerfile](../Dockerfile) pins `python:3.15-slim` by digest and `uv` by ve
 docker pull python:3.15-slim && docker image inspect --format '{{index .RepoDigests 0}}' python:3.15-slim
 ```
 
-Put the new digest in `PYTHON_IMAGE` (and a newer `uv` version in `UV_IMAGE` if wanted), rebuild, run the tests, deploy as in [Upgrading memcisive](#upgrading-memcisive). The compose file pins nginx and Prometheus by version; `pgvector/pgvector:pg17` follows PostgreSQL 17's minor releases, which are safe to take (`docker compose pull postgres && up -d postgres`). Tools such as Dependabot or Renovate can propose these updates as pull requests.
+The pins are part of the repository, so new ones arrive with a release: put the new digest in `PYTHON_IMAGE` (and a newer `uv` version in `UV_IMAGE` if wanted), run the tests, release it (a patch version is enough) and deploy that release as in [Upgrading memcisive](#upgrading-memcisive). The compose file pins nginx and Prometheus by version; `pgvector/pgvector:pg17` follows PostgreSQL 17's minor releases, which are safe to take (`docker compose pull postgres && up -d postgres`). Tools such as Dependabot or Renovate can propose these updates as pull requests.
 
 ## Production checklist
 
 Before going live:
 
+- [ ] The VM runs a release: `git describe --tags` in `/srv/memcisive` shows a `v…` tag, `git status` is clean, and `MEMCISIVE_VERSION` in `.env` matches it.
 - [ ] DNS points at the VM; the firewall allows only 443, 80 and SSH from your addresses.
 - [ ] `secrets/` is `700`, the files `444`, and a copy is in your secrets store.
 - [ ] Two different Bedrock keys; their expiry dates are noted.
