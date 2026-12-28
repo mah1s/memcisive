@@ -6,12 +6,18 @@
 #
 #   scripts/make-secrets.sh            # needs openssl, and docker for the signing key
 #
-# Environment: SECRETS_DIR (./secrets), MEMCISIVE_IMAGE (memcisive:local, built with
-# `docker compose -f docker-compose.prod.yml build`), DB_HOST (postgres), DB_NAME (memcisive).
+# Environment: SECRETS_DIR (./secrets), MEMCISIVE_IMAGE (default memcisive:<MEMCISIVE_VERSION>,
+# the version taken from the environment or ./.env, else "local", as the compose file names
+# the image it builds with `docker compose -f docker-compose.prod.yml build`), DB_HOST
+# (postgres), DB_NAME (memcisive).
 set -euo pipefail
 
 dir="${SECRETS_DIR:-secrets}"
-image="${MEMCISIVE_IMAGE:-memcisive:local}"
+version="${MEMCISIVE_VERSION:-}"
+if [[ -z "$version" && -f .env ]]; then
+    version="$(sed -n 's/^MEMCISIVE_VERSION=//p' .env | tail -n 1)"
+fi
+image="${MEMCISIVE_IMAGE:-memcisive:${version:-local}}"
 host="${DB_HOST:-postgres}"
 db="${DB_NAME:-memcisive}"
 
@@ -41,9 +47,23 @@ write database-url "postgresql://memcisive_app:$(read_file memcisive-app-db-pass
 if [[ -e "$dir/signing-key.pem" ]]; then
     echo "kept     $dir/signing-key.pem (exists)"
 else
-    docker run --rm --network none "$image" signing-key generate 2>/dev/null > "$dir/signing-key.pem"
-    created+=("$dir/signing-key.pem")
-    echo "created  $dir/signing-key.pem"
+    # Into a temporary file first: a failed run must not leave an empty key behind,
+    # which the next run would keep.
+    tmp="$dir/.signing-key.pem.tmp"
+    if docker run --rm --network none "$image" signing-key generate 2>"$tmp.err" > "$tmp" \
+            && grep -q "BEGIN PRIVATE KEY" "$tmp"; then
+        mv "$tmp" "$dir/signing-key.pem"
+        rm -f "$tmp.err"
+        created+=("$dir/signing-key.pem")
+        echo "created  $dir/signing-key.pem"
+    else
+        echo "FAILED   $dir/signing-key.pem: could not generate it with the image $image:" >&2
+        sed 's/^/         /' "$tmp.err" >&2
+        echo "         Is Docker running, and is the image built (docker compose -f" \
+             "docker-compose.prod.yml build)? Set MEMCISIVE_IMAGE to use another image." >&2
+        rm -f "$tmp" "$tmp.err"
+        exit 1
+    fi
 fi
 
 # The containers run as other users (memcisive: 10001, postgres: 999) and mount these
