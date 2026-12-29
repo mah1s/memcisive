@@ -3,6 +3,8 @@ name = "memcisive-client"
 version = "0.1.0"
 description = "Python client for memcisive, memory for AI agents"
 readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE"]  # a copy of the repository's LICENSE (a test keeps them equal)
 requires-python = ">=3.11"
 dependencies = [
     "httpx2>=2.18.1",

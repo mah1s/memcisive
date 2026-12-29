@@ -1,6 +1,8 @@
 # memcisive: memory for AI agents
 
 [![CI](https://github.com/mah1s/memcisive/actions/workflows/ci.yml/badge.svg)](https://github.com/mah1s/memcisive/actions/workflows/ci.yml)
+[![Server release](https://img.shields.io/github/v/release/mah1s/memcisive?filter=v*&sort=semver&label=server)](https://github.com/mah1s/memcisive/releases/latest)
+[![Python client on PyPI](https://img.shields.io/pypi/v/memcisive-client?label=memcisive-client)](https://pypi.org/project/memcisive-client/)
 
 memcisive serves as memory for AI agents. An agent stores what it learns as short texts ("memories"), then finds them again by meaning or asks for a condensed summary of the ones relevant to a question, ready to put in its prompt.
 

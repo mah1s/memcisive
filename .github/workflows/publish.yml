@@ -111,6 +111,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
-          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag \
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
             --title "memcisive-client ${TAG#sdk-v}" --generate-notes \
             --notes "Install: \`pip install memcisive-client==${TAG#sdk-v}\`"
