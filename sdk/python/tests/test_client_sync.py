@@ -331,8 +331,10 @@ def test_get_cannot_reach_another_path(make_client, server):
 
 
 def test_user_agent(make_client, server):
+    from memcisive_client import __version__  # bumped every release; equal to the package's (core test)
+
     make_client().memories.list_page()
-    assert server.requests[-1].headers["user-agent"].startswith("memcisive-client/0.1.0 python/")
+    assert server.requests[-1].headers["user-agent"].startswith(f"memcisive-client/{__version__} python/")
 
 
 # ---- client -----------------------------------------------------------------------------
