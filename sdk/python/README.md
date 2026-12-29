@@ -18,14 +18,15 @@ safe to retry, and makes sure a retried add never stores a memory twice.
 
 ## Setup
 
-Not on PyPI yet. Install it from GitHub (pip builds it from this folder), or from a wheel
-attached to a [release](https://github.com/mah1s/memcisive/releases):
+Install it from [PyPI](https://pypi.org/project/memcisive-client/):
 
 ```sh
-pip install "memcisive-client @ git+https://github.com/mah1s/memcisive.git#subdirectory=sdk/python"
-# a specific release: …/memcisive.git@sdk-v0.1.0#subdirectory=sdk/python
-# with uv: uv add "memcisive-client @ git+https://github.com/mah1s/memcisive.git#subdirectory=sdk/python"
+pip install memcisive-client
+# with uv: uv add memcisive-client
 ```
+
+Releases and their notes are the `sdk-v…` tags on the
+[releases page](https://github.com/mah1s/memcisive/releases), each with its wheel attached.
 
 Then give it your server's address and an API key (the server's operator creates one with
 `memcisive create-client <name>`):

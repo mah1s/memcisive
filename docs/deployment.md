@@ -129,6 +129,13 @@ docker compose -f docker-compose.prod.yml run --rm api db status   # role memcis
 
 Client administration works the same way: `docker compose -f docker-compose.prod.yml run --rm api <command>`, e.g. `list-clients`, `set-limits`, `usage` (see [Clients and API keys](guide.md#clients-and-api-keys)). These commands connect as the runtime role, like the server.
 
+**Connecting agents.** Give each agent its own key from `create-client`, and the server's address without `/v1`. Python agents use the [client](../sdk/python/README.md) from PyPI (`pip install memcisive-client`), which renews tokens and retries `503`s during upgrades by itself:
+
+```sh
+export MEMCISIVE_BASE_URL=https://memcisive.example.com
+export MEMCISIVE_API_KEY=memcisive_…
+```
+
 **What the hardening means.** memcisive's containers have a read-only root filesystem (only `/tmp` is writable, in memory), no Linux capabilities, and can't gain privileges; they run as user 10001. The image contains memcisive and its dependencies only, without build tools. If you add something that needs to write files, give it a volume or tmpfs instead of lifting `read_only`.
 
 **Caller addresses.** memcisive's access lines carry the caller's address, as nginx reports it (`MEMCISIVE_FORWARDED_ALLOW_IPS` trusts the memcisive network only). On Linux, nginx sees the real address; on Docker Desktop, every caller appears as the network gateway.
@@ -175,7 +182,7 @@ docker compose -f docker-compose.prod.yml run --rm api db status   # schema at t
 
 **Your compose file is a copy.** New settings, services or changed options in a release arrive in `docker-compose.prod.yml.example`, never in your `docker-compose.prod.yml`, so bring them over using the `git diff` above. Everything else the containers use (the nginx template, the Prometheus configuration and alerts, the database init script, the scripts) is in the repository and changes with the release.
 
-`up -d` recreates the changed containers: `migrate` runs first, then the API server and worker restart. Requests in progress finish (up to 20 s); with one API container, new connections get nginx's `503 service_unavailable` for the few seconds the API takes to start, so clients should retry on 503. The release notes mention migrations that take long on big tables.
+`up -d` recreates the changed containers: `migrate` runs first, then the API server and worker restart. Requests in progress finish (up to 20 s); with one API container, new connections get nginx's `503 service_unavailable` for the few seconds the API takes to start, so clients should retry on 503 (the Python client does). The release notes mention migrations that take long on big tables.
 
 **Rolling back** to the previous release, e.g. after a failed check:
 

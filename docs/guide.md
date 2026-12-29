@@ -258,7 +258,7 @@ Authentication is checked before the request body, so unauthenticated callers ge
 
 ## Python client
 
-`memcisive-client` (in [`sdk/python`](../sdk/python/README.md), Python 3.11+, only dependency httpx2) wraps the API for agents. It isn't on PyPI yet: install it from GitHub with `pip install "memcisive-client @ git+https://github.com/mah1s/memcisive.git#subdirectory=sdk/python"`, or build a wheel with `uv build --package memcisive-client`. Each agent needs its own API key from `memcisive create-client`.
+`memcisive-client` (in [`sdk/python`](../sdk/python/README.md), Python 3.11+, only dependency httpx2) wraps the API for agents. Install it from [PyPI](https://pypi.org/project/memcisive-client/) with `pip install memcisive-client` (or `uv add memcisive-client`), and point it at the server with `MEMCISIVE_BASE_URL` (no `/v1`) and `MEMCISIVE_API_KEY`. Each agent needs its own API key from `memcisive create-client`. The client is versioned separately from the server: its releases are the `sdk-v…` tags, and any client release works with any server release that has the same `/v1` API.
 
 - **Tokens:** it exchanges the API key for an access token, renews it a minute before it expires, and after a `401 invalid_token` (for example after a signing-key rotation) gets a new one and tries once more.
 - **Retries:** up to 3 retries of `rate_limited`, 502, 503, 504 and requests without a response, waiting as `Retry-After` asks (it raises at once if that is over 60 s), otherwise 0.5 s, 1 s, 2 s, … with jitter. `quota_exceeded` and other errors are never retried.
